@@ -28,8 +28,12 @@ type server struct {
 // ai package (base URL and model); the DeepSeek/Volc API keys are read from the
 // settings table at request time, never from config.
 func New(cfg config.Config, db *sql.DB) http.Handler {
-	ai.BaseURL = cfg.DeepSeekBaseURL
-	ai.Model = cfg.DeepSeekModel
+	if cfg.DeepSeekBaseURL != "" {
+		ai.BaseURL = cfg.DeepSeekBaseURL
+	}
+	if cfg.DeepSeekModel != "" {
+		ai.Model = cfg.DeepSeekModel
+	}
 
 	s := &server{cfg: cfg, db: db}
 
