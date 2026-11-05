@@ -1,0 +1,374 @@
+package httpapi_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	_ "modernc.org/sqlite"
+
+	"openread/internal/config"
+	"openread/internal/db"
+	"openread/internal/ecdict"
+	"openread/internal/httpapi"
+)
+
+// newAppDB opens a fresh application database with the embedded schema.
+func newAppDB(t *testing.T) *sql.DB {
+	t.Helper()
+	conn, err := db.Open(filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatalf("open app db: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+// newECDict builds a temporary ECDICT-style SQLite database whose only word
+// is "truth" -> tag "gk".
+func newECDict(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ecdict.db")
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open ecdict db: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+
+	if _, err := conn.Exec(`CREATE TABLE stardict (
+		id INTEGER PRIMARY KEY,
+		word TEXT,
+		phonetic TEXT,
+		translation TEXT,
+		tag TEXT,
+		exchange TEXT
+	)`); err != nil {
+		t.Fatalf("create stardict: %v", err)
+	}
+	if _, err := conn.Exec(
+		`INSERT INTO stardict(word, phonetic, translation, tag, exchange)
+		 VALUES(?, ?, ?, ?, ?)`,
+		"truth", "truːθ", "n. 真相", "gk", "",
+	); err != nil {
+		t.Fatalf("insert stardict: %v", err)
+	}
+	return path
+}
+
+// importedAppDB returns an app DB whose ECDICT data resolves "truth" -> "gk".
+func importedAppDB(t *testing.T) *sql.DB {
+	t.Helper()
+	appDB := newAppDB(t)
+	if err := ecdict.Import(appDB, newECDict(t)); err != nil {
+		t.Fatalf("ecdict.Import: %v", err)
+	}
+	return appDB
+}
+
+// buildOneChapterEPUB writes a minimal single-chapter EPUB whose body contains
+// the word "truth" so annotation wraps it in a data-l="gk" span.
+func buildOneChapterEPUB(t *testing.T) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "book.epub")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create epub file: %v", err)
+	}
+	defer f.Close()
+
+	zw := zip.NewWriter(f)
+	addText := func(name, content string) {
+		t.Helper()
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+
+	addText("mimetype", "application/epub+zip")
+	addText("META-INF/container.xml", `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`)
+	addText("OEBPS/content.opf", `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>Test Book</dc:title>
+    <dc:creator>Jane Author</dc:creator>
+    <dc:identifier id="bookid">urn:uuid:test</dc:identifier>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="chapter1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="chapter1"/></spine>
+</package>`)
+	addText("OEBPS/chapter1.xhtml", `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>Chapter One</title></head>
+<body><h1>Chapter 1</h1><p>The truth is out there.</p></body>
+</html>`)
+
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	return path
+}
+
+// newClient returns an http.Client that stores and replays cookies.
+func newClient(t *testing.T) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar: %v", err)
+	}
+	return &http.Client{Jar: jar}
+}
+
+func do(t *testing.T, client *http.Client, method, url string, body io.Reader, contentType string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	return resp, string(b)
+}
+
+func postJSON(t *testing.T, client *http.Client, url string, v any) (*http.Response, string) {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return do(t, client, "POST", url, bytes.NewReader(b), "application/json")
+}
+
+func putJSON(t *testing.T, client *http.Client, url string, v any) (*http.Response, string) {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return do(t, client, "PUT", url, bytes.NewReader(b), "application/json")
+}
+
+func get(t *testing.T, client *http.Client, url string) (*http.Response, string) {
+	t.Helper()
+	return do(t, client, "GET", url, nil, "")
+}
+
+// postEpub uploads the EPUB at epubPath as the multipart "file" field.
+func postEpub(t *testing.T, client *http.Client, url, epubPath string) (*http.Response, string) {
+	t.Helper()
+	data, err := os.ReadFile(epubPath)
+	if err != nil {
+		t.Fatalf("read epub: %v", err)
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("file", "book.epub")
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := fw.Write(data); err != nil {
+		t.Fatalf("write form file: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("close multipart: %v", err)
+	}
+	return do(t, client, "POST", url, &buf, mw.FormDataContentType())
+}
+
+func setupAdmin(t *testing.T, client *http.Client, base string) {
+	t.Helper()
+	resp, body := postJSON(t, client, base+"/api/auth/setup", map[string]string{"username": "admin", "password": "adminpw"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("setup status %d: %s", resp.StatusCode, body)
+	}
+}
+
+func login(t *testing.T, client *http.Client, base, username, password string) {
+	t.Helper()
+	resp, body := postJSON(t, client, base+"/api/auth/login", map[string]string{"username": username, "password": password})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status %d: %s", resp.StatusCode, body)
+	}
+}
+
+func TestIntegrationSetupLoginImportRead(t *testing.T) {
+	appDB := importedAppDB(t)
+	cfg := config.Config{DataDir: t.TempDir()}
+	srv := httptest.NewServer(httpapi.New(cfg, appDB))
+	defer srv.Close()
+	client := newClient(t)
+
+	// Unauthenticated me must be 401.
+	if resp, body := get(t, client, srv.URL+"/api/auth/me"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated me status %d: %s", resp.StatusCode, body)
+	}
+
+	setupAdmin(t, client, srv.URL)
+	login(t, client, srv.URL, "admin", "adminpw")
+
+	if resp, body := get(t, client, srv.URL+"/api/auth/me"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated me status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body := postEpub(t, client, srv.URL+"/api/books/import", buildOneChapterEPUB(t))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("import status %d: %s", resp.StatusCode, body)
+	}
+	var imported struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(body), &imported); err != nil {
+		t.Fatalf("decode import body %q: %v", body, err)
+	}
+	if imported.ID == 0 {
+		t.Fatal("import returned zero book id")
+	}
+
+	resp, body = get(t, client, fmt.Sprintf("%s/api/books/%d", srv.URL, imported.ID))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("toc status %d: %s", resp.StatusCode, body)
+	}
+	var toc []struct {
+		Index int    `json:"index"`
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal([]byte(body), &toc); err != nil {
+		t.Fatalf("decode toc body %q: %v", body, err)
+	}
+	if len(toc) != 1 || toc[0].Title != "Chapter One" {
+		t.Fatalf("toc = %+v, want one chapter titled %q", toc, "Chapter One")
+	}
+
+	resp, body = get(t, client, fmt.Sprintf("%s/api/books/%d/chapters/0", srv.URL, imported.ID))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("chapter status %d: %s", resp.StatusCode, body)
+	}
+	var ch struct {
+		Title string `json:"title"`
+		HTML  string `json:"html"`
+	}
+	if err := json.Unmarshal([]byte(body), &ch); err != nil {
+		t.Fatalf("decode chapter body %q: %v", body, err)
+	}
+	if !strings.Contains(ch.HTML, `data-l="gk"`) {
+		t.Fatalf("chapter html missing data-l=\"gk\" span:\n%s", ch.HTML)
+	}
+}
+
+func TestIntegrationReaderForbidden(t *testing.T) {
+	appDB := importedAppDB(t)
+	cfg := config.Config{DataDir: t.TempDir()}
+	srv := httptest.NewServer(httpapi.New(cfg, appDB))
+	defer srv.Close()
+
+	admin := newClient(t)
+	setupAdmin(t, admin, srv.URL)
+	resp, body := postJSON(t, admin, srv.URL+"/api/admin/users", map[string]string{
+		"username": "reader",
+		"password": "readerpw",
+		"role":     "reader",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create reader status %d: %s", resp.StatusCode, body)
+	}
+
+	reader := newClient(t)
+	login(t, reader, srv.URL, "reader", "readerpw")
+
+	resp, body = get(t, reader, srv.URL+"/api/admin/settings")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("reader settings status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = postEpub(t, reader, srv.URL+"/api/books/import", buildOneChapterEPUB(t))
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("reader import status %d: %s", resp.StatusCode, body)
+	}
+}
+
+func TestIntegrationTranslateNotConfiguredAndSettingsMasking(t *testing.T) {
+	appDB := importedAppDB(t)
+	cfg := config.Config{DataDir: t.TempDir()}
+	srv := httptest.NewServer(httpapi.New(cfg, appDB))
+	defer srv.Close()
+	client := newClient(t)
+
+	setupAdmin(t, client, srv.URL)
+	login(t, client, srv.URL, "admin", "adminpw")
+
+	secret := "sk-verysecret1234"
+	resp, body := putJSON(t, client, srv.URL+"/api/admin/settings", map[string]string{
+		"deepseek_api_key": secret,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put settings status %d: %s", resp.StatusCode, body)
+	}
+	if strings.Contains(body, secret) {
+		t.Fatalf("put settings response leaked key: %s", body)
+	}
+
+	// Only the DeepSeek key is set; the Volc keys are empty, so translate must
+	// return 409 without ever calling upstream or leaking the stored key.
+	resp, body = postJSON(t, client, srv.URL+"/api/translate", map[string]string{
+		"sentence": "The truth is out there.",
+	})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("translate status %d: %s", resp.StatusCode, body)
+	}
+	if strings.Contains(body, secret) {
+		t.Fatalf("translate response leaked key: %s", body)
+	}
+
+	resp, body = get(t, client, srv.URL+"/api/admin/settings")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get settings status %d: %s", resp.StatusCode, body)
+	}
+	if strings.Contains(body, secret) {
+		t.Fatalf("get settings response leaked key: %s", body)
+	}
+	var settings map[string]string
+	if err := json.Unmarshal([]byte(body), &settings); err != nil {
+		t.Fatalf("decode settings %q: %v", body, err)
+	}
+	if settings["deepseek_api_key"] != "••••••••1234" {
+		t.Errorf("deepseek_api_key = %q, want masked suffix", settings["deepseek_api_key"])
+	}
+	if settings["volc_access_key"] != "" || settings["volc_secret_key"] != "" {
+		t.Errorf("unset keys must be masked as empty, got access=%q secret=%q",
+			settings["volc_access_key"], settings["volc_secret_key"])
+	}
+}

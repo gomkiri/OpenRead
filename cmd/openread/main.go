@@ -13,6 +13,7 @@ import (
 
 	"openread/internal/config"
 	"openread/internal/db"
+	"openread/internal/httpapi"
 )
 
 func main() {
@@ -31,16 +32,9 @@ func main() {
 	}
 	defer conn.Close()
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok\n"))
-	})
-
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           mux,
+		Handler:           httpapi.New(cfg, conn),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

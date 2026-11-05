@@ -1,0 +1,548 @@
+package httpapi
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+
+	"openread/internal/ai"
+	"openread/internal/auth"
+	"openread/internal/books"
+	"openread/internal/ecdict"
+	"openread/internal/progress"
+	"openread/internal/settings"
+	"openread/internal/translate"
+)
+
+// maskPrefix is prepended to the last four characters of a secret so the
+// frontend can show that a key is configured without ever receiving it.
+const maskPrefix = "••••••••"
+
+// maskSecret never returns a key's plaintext: empty stays empty, otherwise it
+// returns maskPrefix plus the last four characters.
+func maskSecret(v string) string {
+	if v == "" {
+		return ""
+	}
+	if len(v) <= 4 {
+		return maskPrefix
+	}
+	return maskPrefix + v[len(v)-4:]
+}
+
+// --- response DTOs (stable JSON shapes decoupled from service structs) ---
+
+type bookMetaDTO struct {
+	ID       int64  `json:"id"`
+	Title    string `json:"title"`
+	Author   string `json:"author"`
+	HasCover bool   `json:"has_cover"`
+}
+
+type chapterMetaDTO struct {
+	Index int    `json:"index"`
+	Title string `json:"title"`
+}
+
+type chapterDTO struct {
+	Title string `json:"title"`
+	HTML  string `json:"html"`
+}
+
+type userDTO struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	Role     string `json:"role"`
+}
+
+type wordDTO struct {
+	Word        string   `json:"word"`
+	Phonetic    string   `json:"phonetic"`
+	Definition  string   `json:"definition"`
+	Translation string   `json:"translation"`
+	Levels      []string `json:"levels"`
+}
+
+type progressDTO struct {
+	ChapterIdx  int     `json:"chapter_idx"`
+	SentenceIdx int     `json:"sentence_idx"`
+	Percent     float64 `json:"percent"`
+}
+
+// --- helpers ---
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// decodeJSON decodes a JSON request body (capped at 1 MiB). It never leaks
+// decode details to the caller; handlers translate any error into a 400.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	return json.NewDecoder(r.Body).Decode(v)
+}
+
+func pathID(r *http.Request) (int64, error) {
+	return strconv.ParseInt(r.PathValue("id"), 10, 64)
+}
+
+func pathIdx(r *http.Request) (int, error) {
+	return strconv.Atoi(r.PathValue("idx"))
+}
+
+// --- auth ---
+
+func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	token, err := auth.SetupAdmin(s.db, req.Username, req.Password)
+	if err != nil {
+		if strings.Contains(err.Error(), "already exists") {
+			writeError(w, http.StatusConflict, "admin already exists")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "setup failed")
+		return
+	}
+	setSessionCookie(w, token)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	token, err := auth.Login(s.db, req.Username, req.Password)
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid username or password") {
+			writeError(w, http.StatusUnauthorized, "invalid username or password")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "login failed")
+		return
+	}
+	setSessionCookie(w, token)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+		// The auth package has no logout function; delete the session row
+		// directly so the token stops working immediately.
+		_, _ = s.db.Exec(`DELETE FROM sessions WHERE token = ?`, c.Value)
+	}
+	clearSessionCookie(w)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleMe(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, userDTO{ID: u.ID, Username: u.Username, Role: u.Role})
+}
+
+// --- books ---
+
+func (s *server) handleListBooks(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireUser(w, r); !ok {
+		return
+	}
+	metas, err := books.List(s.db)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list books failed")
+		return
+	}
+	out := make([]bookMetaDTO, len(metas))
+	for i, m := range metas {
+		out[i] = bookMetaDTO{ID: m.ID, Title: m.Title, Author: m.Author, HasCover: m.HasCover}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) handleImportBook(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAdmin(w, r); !ok {
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing file field")
+		return
+	}
+	defer file.Close()
+
+	tmp, err := os.CreateTemp("", "openread-import-*.epub")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create temp file failed")
+		return
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath) // best-effort cleanup
+
+	if _, err := io.Copy(tmp, file); err != nil {
+		_ = tmp.Close()
+		writeError(w, http.StatusInternalServerError, "save upload failed")
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "save upload failed")
+		return
+	}
+
+	id, err := books.Import(s.db, tmpPath, s.cfg.DataDir)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "import failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"id": id})
+}
+
+func (s *server) handleDeleteBook(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAdmin(w, r); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	if err := books.Delete(s.db, id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "book not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "delete failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleBookTOC(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireUser(w, r); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	toc, err := books.TOC(s.db, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read toc failed")
+		return
+	}
+	if len(toc) == 0 {
+		writeError(w, http.StatusNotFound, "book not found")
+		return
+	}
+	out := make([]chapterMetaDTO, len(toc))
+	for i, m := range toc {
+		out[i] = chapterMetaDTO{Index: m.Index, Title: m.Title}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) handleChapter(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireUser(w, r); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	idx, err := pathIdx(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid chapter index")
+		return
+	}
+	ch, err := books.Chapter(s.db, id, idx)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "chapter not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "read chapter failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, chapterDTO{Title: ch.Title, HTML: ch.HTML})
+}
+
+func (s *server) handleCover(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireUser(w, r); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	data, err := books.Cover(s.db, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "book not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "read cover failed")
+		return
+	}
+	if len(data) == 0 {
+		writeError(w, http.StatusNotFound, "no cover")
+		return
+	}
+	w.Header().Set("Content-Type", http.DetectContentType(data))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *server) handleGetProgress(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	p, err := progress.Get(s.db, u.ID, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read progress failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, progressDTO{ChapterIdx: p.ChapterIdx, SentenceIdx: p.SentenceIdx, Percent: p.Percent})
+}
+
+func (s *server) handlePutProgress(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid book id")
+		return
+	}
+	var req progressDTO
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	toc, err := books.TOC(s.db, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read toc failed")
+		return
+	}
+	if len(toc) == 0 {
+		writeError(w, http.StatusNotFound, "book not found")
+		return
+	}
+	p := progress.Clamp(progress.Progress{
+		ChapterIdx:  req.ChapterIdx,
+		SentenceIdx: req.SentenceIdx,
+		Percent:     req.Percent,
+	}, len(toc))
+	if err := progress.Set(s.db, u.ID, id, p); err != nil {
+		writeError(w, http.StatusInternalServerError, "save progress failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, progressDTO{ChapterIdx: p.ChapterIdx, SentenceIdx: p.SentenceIdx, Percent: p.Percent})
+}
+
+// --- dictionary / translate / explain ---
+
+func (s *server) handleLookup(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireUser(w, r); !ok {
+		return
+	}
+	wi, ok := ecdict.Lookup(s.db, r.URL.Query().Get("word"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "word not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, wordDTO{
+		Word:        wi.Word,
+		Phonetic:    wi.Phonetic,
+		Definition:  wi.Definition,
+		Translation: wi.Translation,
+		Levels:      wi.Levels,
+	})
+}
+
+func (s *server) handleTranslate(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireUser(w, r); !ok {
+		return
+	}
+	var req struct {
+		Sentence string `json:"sentence"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	accessKey, _ := settings.Get(s.db, settings.KeyVolcAccess)
+	secretKey, _ := settings.Get(s.db, settings.KeyVolcSecret)
+	result, err := translate.Translate(r.Context(), s.db, accessKey, secretKey, req.Sentence)
+	if err != nil {
+		if errors.Is(err, translate.ErrNotConfigured) {
+			writeError(w, http.StatusConflict, "translation not configured")
+			return
+		}
+		writeError(w, http.StatusBadGateway, "translation failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"translation": result})
+}
+
+func (s *server) handleExplain(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireUser(w, r); !ok {
+		return
+	}
+	var req struct {
+		Sentence string `json:"sentence"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	key, _ := settings.Get(s.db, settings.KeyDeepSeek)
+	result, err := ai.Explain(r.Context(), s.db, key, req.Sentence)
+	if err != nil {
+		if errors.Is(err, ai.ErrNotConfigured) {
+			writeError(w, http.StatusConflict, "explanation not configured")
+			return
+		}
+		writeError(w, http.StatusBadGateway, "explanation failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"explanation": result})
+}
+
+// --- admin settings ---
+
+var settingKeys = []string{settings.KeyDeepSeek, settings.KeyVolcAccess, settings.KeyVolcSecret}
+
+func (s *server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAdmin(w, r); !ok {
+		return
+	}
+	out := make(map[string]string, len(settingKeys))
+	for _, k := range settingKeys {
+		v, _ := settings.Get(s.db, k)
+		out[k] = maskSecret(v)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAdmin(w, r); !ok {
+		return
+	}
+	var req map[string]string
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	for _, k := range settingKeys {
+		if v := req[k]; v != "" {
+			if err := settings.Set(s.db, k, v); err != nil {
+				writeError(w, http.StatusInternalServerError, "save setting failed")
+				return
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// --- admin users ---
+
+func (s *server) handleListUsers(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAdmin(w, r); !ok {
+		return
+	}
+	rows, err := s.db.Query(`SELECT id, username, role FROM users ORDER BY id`)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list users failed")
+		return
+	}
+	defer rows.Close()
+
+	var users []userDTO
+	for rows.Next() {
+		var u userDTO
+		if err := rows.Scan(&u.ID, &u.Username, &u.Role); err != nil {
+			writeError(w, http.StatusInternalServerError, "list users failed")
+			return
+		}
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "list users failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, users)
+}
+
+func (s *server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAdmin(w, r); !ok {
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Role     string `json:"role"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := auth.CreateUser(s.db, req.Username, req.Password, req.Role); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireAdmin(w, r); !ok {
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	res, err := s.db.Exec(`DELETE FROM users WHERE id = ?`, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "delete user failed")
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
