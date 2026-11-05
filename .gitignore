@@ -1,0 +1,7 @@
+.superpowers/
+data/
+openread.db
+web/node_modules/
+web/dist/
+*.epub
+.DS_Store
