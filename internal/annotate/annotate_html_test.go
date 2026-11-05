@@ -268,7 +268,7 @@ func TestAnnotateDropsEmbeddingElements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, banned := range []string{"<iframe", "</iframe>", "<object", "</object>", "<embed", "srcdoc", "alert"} {
+	for _, banned := range []string{"<iframe", "</iframe>", "<object", "</object>", "<embed", "</embed>", "srcdoc", "alert"} {
 		if strings.Contains(out, banned) {
 			t.Fatalf("output must not contain %q: %s", banned, out)
 		}

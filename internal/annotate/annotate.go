@@ -123,6 +123,9 @@ func rebuild(input string, nodes []textNode, toks []Token, sidx []int, level fun
 				}
 				continue
 			}
+			if isVoidDroppedTag(name) {
+				continue
+			}
 			b.Write(z.Raw())
 		case xhtml.TextToken:
 			if skip == 0 {
