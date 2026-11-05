@@ -16,6 +16,9 @@ type fixture struct {
 	includeNav   bool
 	includeNCX   bool
 	includeCover bool
+	multiNav     bool // add landmarks + page-list navs alongside the toc nav
+	corruptNav   bool // write a malformed nav.xhtml (requires includeNav)
+	corruptNCX   bool // write a malformed toc.ncx (requires includeNCX)
 }
 
 // buildEPUB constructs a minimal valid EPUB in memory and writes it to a
@@ -61,6 +64,26 @@ func buildEPUB(t *testing.T, fx fixture) string {
   </rootfiles>
 </container>`)
 
+	manifest := `<manifest>`
+	if fx.includeNCX {
+		manifest += `<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>`
+	}
+	if fx.includeNav {
+		manifest += `<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>`
+	}
+	manifest += `<item id="chapter1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>` +
+		`<item id="chapter2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>`
+	if fx.includeCover {
+		manifest += `<item id="cover-image" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/>`
+	}
+	manifest += `</manifest>`
+
+	spine := `<spine`
+	if fx.includeNCX {
+		spine += ` toc="ncx"`
+	}
+	spine += `><itemref idref="chapter1"/><itemref idref="chapter2"/></spine>`
+
 	addText("OEBPS/content.opf", `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
@@ -70,21 +93,12 @@ func buildEPUB(t *testing.T, fx fixture) string {
     <dc:language>en</dc:language>
     <meta name="cover" content="cover-image"/>
   </metadata>
-  <manifest>
-    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
-    <item id="chapter1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
-    <item id="chapter2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
-    <item id="cover-image" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/>
-  </manifest>
-  <spine toc="ncx">
-    <itemref idref="chapter1"/>
-    <itemref idref="chapter2"/>
-  </spine>
+  `+manifest+`
+  `+spine+`
 </package>`)
 
 	if fx.includeNCX {
-		addText("OEBPS/toc.ncx", `<?xml version="1.0" encoding="UTF-8"?>
+		ncx := `<?xml version="1.0" encoding="UTF-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
   <head><meta name="dtb:uid" content="urn:uuid:test"/></head>
   <docTitle><text>Test Book</text></docTitle>
@@ -98,11 +112,15 @@ func buildEPUB(t *testing.T, fx fixture) string {
       <content src="chapter2.xhtml"/>
     </navPoint>
   </navMap>
-</ncx>`)
+</ncx>`
+		if fx.corruptNCX {
+			ncx = `<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap><navPoint>`
+		}
+		addText("OEBPS/toc.ncx", ncx)
 	}
 
 	if fx.includeNav {
-		addText("OEBPS/nav.xhtml", `<?xml version="1.0" encoding="UTF-8"?>
+		nav := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
 <head><title>Table of Contents</title></head>
@@ -113,9 +131,28 @@ func buildEPUB(t *testing.T, fx fixture) string {
     <li><a href="chapter1.xhtml">Chapter One</a></li>
     <li><a href="chapter2.xhtml">Chapter Two</a></li>
   </ol>
+</nav>`
+		if fx.multiNav {
+			nav += `
+<nav epub:type="landmarks" hidden="hidden">
+  <ol>
+    <li><a epub:type="cover" href="cover.jpg">Cover</a></li>
+  </ol>
 </nav>
+<nav epub:type="page-list" hidden="hidden">
+  <ol>
+    <li><a href="chapter1.xhtml">3</a></li>
+    <li><a href="chapter2.xhtml">5</a></li>
+  </ol>
+</nav>`
+		}
+		nav += `
 </body>
-</html>`)
+</html>`
+		if fx.corruptNav {
+			nav = `<html><body><nav epub:type="toc"><ol><li><a href="chapter1.xhtml">unclosed`
+		}
+		addText("OEBPS/nav.xhtml", nav)
 	}
 
 	addText("OEBPS/chapter1.xhtml", `<?xml version="1.0" encoding="UTF-8"?>
@@ -234,6 +271,37 @@ func TestParseTitleTagFallback(t *testing.T) {
 	}
 	if b.Chapters[1].Title != "Fallback Two" {
 		t.Errorf("chapters[1].Title = %q, want %q", b.Chapters[1].Title, "Fallback Two")
+	}
+}
+
+func TestParseNavIgnoresNonTOCNavs(t *testing.T) {
+	b, err := epub.Parse(buildEPUB(t, fixture{includeNav: true, includeNCX: false, includeCover: false, multiNav: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Chapters) != 2 {
+		t.Fatalf("chapters = %d, want 2", len(b.Chapters))
+	}
+	// The page-list nav anchors to the same files must not overwrite the toc titles.
+	if b.Chapters[0].Title != "Chapter One" {
+		t.Errorf("chapters[0].Title = %q, want %q", b.Chapters[0].Title, "Chapter One")
+	}
+	if b.Chapters[1].Title != "Chapter Two" {
+		t.Errorf("chapters[1].Title = %q, want %q", b.Chapters[1].Title, "Chapter Two")
+	}
+}
+
+func TestParseCorruptNavError(t *testing.T) {
+	path := buildEPUB(t, fixture{includeNav: true, includeNCX: false, includeCover: false, corruptNav: true})
+	if _, err := epub.Parse(path); err == nil {
+		t.Fatal("expected error for corrupt nav.xhtml, got nil")
+	}
+}
+
+func TestParseCorruptNCXError(t *testing.T) {
+	path := buildEPUB(t, fixture{includeNav: false, includeNCX: true, includeCover: false, corruptNCX: true})
+	if _, err := epub.Parse(path); err == nil {
+		t.Fatal("expected error for corrupt toc.ncx, got nil")
 	}
 }
 

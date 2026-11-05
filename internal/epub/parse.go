@@ -69,24 +69,38 @@ func Parse(epubPath string) (*Book, error) {
 	}
 
 	// Navigation titles keyed by lowercased full zip path. The EPUB2 NCX is
-	// filled first so the EPUB3 nav.xhtml, when present, takes precedence.
+	// filled first so the EPUB3 nav.xhtml, when present, takes precedence. A
+	// nav/NCX item that the OPF declares but that is missing or corrupt is an
+	// error, not a silent fallback to <title>/basename.
 	titles := make(map[string]string)
 	if ncx, ok := ncxItem(opf, manifest); ok {
 		ncxFull := fullPath(opfDir, ncx.Href)
-		if doc, err := readZip(files, ncxFull); err == nil {
-			ncxDir := path.Dir(ncxFull)
-			for href, title := range parseNCX(doc) {
-				titles[fullPath(ncxDir, href)] = title
-			}
+		doc, err := readZip(files, ncxFull)
+		if err != nil {
+			return nil, fmt.Errorf("read ncx %q: %w", ncx.Href, err)
+		}
+		ncxTitles, err := parseNCX(doc)
+		if err != nil {
+			return nil, fmt.Errorf("parse ncx %q: %w", ncx.Href, err)
+		}
+		ncxDir := path.Dir(ncxFull)
+		for href, title := range ncxTitles {
+			titles[fullPath(ncxDir, href)] = title
 		}
 	}
 	if nav, ok := navItem(opf.Manifest.Items); ok {
 		navFull := fullPath(opfDir, nav.Href)
-		if doc, err := readZip(files, navFull); err == nil {
-			navDir := path.Dir(navFull)
-			for href, title := range parseNavTitles(doc) {
-				titles[fullPath(navDir, href)] = title
-			}
+		doc, err := readZip(files, navFull)
+		if err != nil {
+			return nil, fmt.Errorf("read nav %q: %w", nav.Href, err)
+		}
+		navTitles, err := parseNavTitles(doc)
+		if err != nil {
+			return nil, fmt.Errorf("parse nav %q: %w", nav.Href, err)
+		}
+		navDir := path.Dir(navFull)
+		for href, title := range navTitles {
+			titles[fullPath(navDir, href)] = title
 		}
 	}
 
@@ -319,10 +333,10 @@ type ncxContent struct {
 
 // parseNCX returns a map of fragment-stripped content src -> navLabel text,
 // flattening nested navPoints.
-func parseNCX(doc []byte) map[string]string {
+func parseNCX(doc []byte) (map[string]string, error) {
 	var n ncxDoc
 	if err := xml.Unmarshal(doc, &n); err != nil {
-		return nil
+		return nil, err
 	}
 	titles := make(map[string]string)
 	var walk func([]ncxNavPoint)
@@ -335,36 +349,53 @@ func parseNCX(doc []byte) map[string]string {
 		}
 	}
 	walk(n.NavMap.NavPoints)
-	return titles
+	return titles, nil
 }
 
 // --- nav.xhtml ---
 
-// parseNavTitles extracts anchor href -> text entries from <nav> elements of
-// the EPUB3 navigation document.
-func parseNavTitles(doc []byte) map[string]string {
+// parseNavTitles extracts anchor href -> text entries from the table of
+// contents <nav epub:type="toc"> of the EPUB3 navigation document. Other nav
+// blocks (landmarks, page-list) are ignored. The document must be well-formed
+// XML, since EPUB3 nav.xhtml is XHTML.
+func parseNavTitles(doc []byte) (map[string]string, error) {
+	if err := checkXML(doc); err != nil {
+		return nil, err
+	}
 	z := html.NewTokenizer(bytes.NewReader(doc))
 	titles := make(map[string]string)
-	navDepth := 0
+	inTOC := false
+	depth := 0
 	for {
 		switch z.Next() {
 		case html.ErrorToken:
-			return titles
-		case html.StartTagToken:
+			return titles, nil
+		case html.StartTagToken, html.SelfClosingTagToken:
 			tok := z.Token()
 			switch tok.Data {
 			case "nav":
-				navDepth++
+				if tok.Type == html.SelfClosingTagToken {
+					continue
+				}
+				if inTOC {
+					depth++ // nested nav inside the toc; keep counting
+				} else if attrVal(tok, "epub:type") == "toc" {
+					inTOC = true
+					depth = 1
+				}
 			case "a":
-				if navDepth > 0 {
-					if href := stripFragment(hrefOf(tok)); href != "" {
+				if inTOC {
+					if href := stripFragment(attrVal(tok, "href")); href != "" {
 						titles[href] = innerText(z, "a")
 					}
 				}
 			}
 		case html.EndTagToken:
-			if z.Token().Data == "nav" && navDepth > 0 {
-				navDepth--
+			if z.Token().Data == "nav" && inTOC {
+				depth--
+				if depth == 0 {
+					inTOC = false
+				}
 			}
 		}
 	}
@@ -385,13 +416,26 @@ func htmlTitle(doc []byte) string {
 	}
 }
 
-func hrefOf(tok html.Token) string {
+func attrVal(tok html.Token, key string) string {
 	for _, a := range tok.Attr {
-		if a.Key == "href" {
+		if a.Key == key {
 			return a.Val
 		}
 	}
 	return ""
+}
+
+// checkXML reports whether doc is well-formed XML.
+func checkXML(doc []byte) error {
+	dec := xml.NewDecoder(bytes.NewReader(doc))
+	for {
+		if _, err := dec.Token(); err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
 }
 
 // innerText consumes tokens until the named end tag and returns the trimmed
