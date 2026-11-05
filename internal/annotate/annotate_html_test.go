@@ -258,3 +258,22 @@ func TestAnnotatePreservesStructure(t *testing.T) {
 		t.Fatalf("heading text not wrapped: %s", out)
 	}
 }
+
+func TestAnnotateDropsEmbeddingElements(t *testing.T) {
+	out, err := annotate.Annotate(
+		`<p>Before <iframe srcdoc="<script>alert(1)</script>"></iframe>`+
+			` <object data="data:text/html,evil"></object>`+
+			` <embed src="x"/></p><p>After.</p>`,
+		func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, banned := range []string{"<iframe", "</iframe>", "<object", "</object>", "<embed", "srcdoc", "alert"} {
+		if strings.Contains(out, banned) {
+			t.Fatalf("output must not contain %q: %s", banned, out)
+		}
+	}
+	if !strings.Contains(out, `<span data-w="Before"`) || !strings.Contains(out, `<span data-w="After"`) {
+		t.Fatalf("surrounding prose must be wrapped: %s", out)
+	}
+}

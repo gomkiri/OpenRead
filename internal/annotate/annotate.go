@@ -20,10 +20,11 @@ type textNode struct {
 
 // Annotate rewrites chapter HTML by wrapping every word token in a span that
 // carries the word's surface form, its level and its chapter-global sentence
-// index. Punctuation and whitespace are not wrapped. Script and style elements
-// (and their contents) are dropped entirely, and dangerous attributes — event
-// handlers and javascript:/vbscript: URLs — are stripped; other structure is
-// preserved while text-node content is rewritten.
+// index. Punctuation and whitespace are not wrapped. Script, style,
+// iframe/object and embed elements (and their contents) are dropped entirely,
+// and dangerous attributes — event handlers and javascript:/vbscript: URLs —
+// are stripped; other structure is preserved while text-node content is
+// rewritten.
 //
 // The token/sentence structure is computed with a single Tokenize pass over
 // the concatenated decoded text of all text nodes in document order, so the
@@ -54,7 +55,8 @@ func Annotate(input string, level func(word string) string) (string, error) {
 // space is inserted between consecutive text nodes in the concatenation so
 // that words at adjacent block boundaries do not merge; the separators exist
 // only in the concatenation and never appear in the output. Content of
-// <script> and <style> elements is excluded from tokenization.
+// <script>, <style>, <iframe> and <object> elements is excluded from
+// tokenization.
 func collectTextNodes(input string) ([]textNode, error) {
 	z := xhtml.NewTokenizer(strings.NewReader(input))
 	var nodes []textNode
@@ -86,9 +88,10 @@ func collectTextNodes(input string) ([]textNode, error) {
 }
 
 // rebuild walks the HTML a second time and re-emits the sanitized structure
-// while rewriting text nodes with span-wrapped words. Script and style
-// elements and their contents are dropped entirely, and every re-emitted start
-// or self-closing tag keeps only its safe attributes.
+// while rewriting text nodes with span-wrapped words. Script, style,
+// iframe/object and embed elements and their contents are dropped entirely,
+// and every re-emitted start or self-closing tag keeps only its safe
+// attributes.
 func rebuild(input string, nodes []textNode, toks []Token, sidx []int, level func(word string) string) (string, error) {
 	z := xhtml.NewTokenizer(strings.NewReader(input))
 	var b strings.Builder
@@ -108,6 +111,9 @@ func rebuild(input string, nodes []textNode, toks []Token, sidx []int, level fun
 				skip++
 				continue
 			}
+			if isVoidDroppedTag(name) {
+				continue
+			}
 			writeStartTag(&b, name, z, false)
 		case xhtml.EndTagToken:
 			name, _ := z.TagName()
@@ -123,10 +129,10 @@ func rebuild(input string, nodes []textNode, toks []Token, sidx []int, level fun
 				tokIdx = writeAnnotatedText(&b, nodes[nodeIdx], toks, sidx, level, tokIdx)
 				nodeIdx++
 			}
-			// Skipped text (script/style content) is dropped entirely.
+			// Skipped text (script/style/iframe/object content) is dropped.
 		case xhtml.SelfClosingTagToken:
 			name, _ := z.TagName()
-			if isSkippedTag(name) {
+			if isSkippedTag(name) || isVoidDroppedTag(name) {
 				continue
 			}
 			writeStartTag(&b, name, z, true)
@@ -239,12 +245,20 @@ func writeSpan(b *strings.Builder, word, lvl string, s int) {
 	b.WriteString(`</span>`)
 }
 
-// isSkippedTag reports whether the tag's content is raw/RCDATA that must not
-// be tokenized as prose.
+// isSkippedTag reports whether the element and its content must be dropped
+// entirely. All are non-void (a matching end tag balances the skip counter):
+// script/style are raw-text; iframe/object are embedding elements with no
+// place in a book reader.
 func isSkippedTag(name []byte) bool {
 	switch string(name) {
-	case "script", "style":
+	case "script", "style", "iframe", "object":
 		return true
 	}
 	return false
+}
+
+// isVoidDroppedTag reports whether the element is void (no end tag) and must
+// be dropped, which means it cannot participate in the skip counter.
+func isVoidDroppedTag(name []byte) bool {
+	return string(name) == "embed"
 }
