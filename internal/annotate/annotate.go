@@ -110,8 +110,11 @@ func rebuild(input string, nodes []textNode, toks []Token, sidx []int, level fun
 			}
 			writeStartTag(&b, name, z, false)
 		case xhtml.EndTagToken:
-			if name, _ := z.TagName(); isSkippedTag(name) && skip > 0 {
-				skip--
+			name, _ := z.TagName()
+			if isSkippedTag(name) {
+				if skip > 0 {
+					skip--
+				}
 				continue
 			}
 			b.Write(z.Raw())
@@ -123,6 +126,9 @@ func rebuild(input string, nodes []textNode, toks []Token, sidx []int, level fun
 			// Skipped text (script/style content) is dropped entirely.
 		case xhtml.SelfClosingTagToken:
 			name, _ := z.TagName()
+			if isSkippedTag(name) {
+				continue
+			}
 			writeStartTag(&b, name, z, true)
 		default:
 			// CommentToken, DoctypeToken.
@@ -142,12 +148,24 @@ func safeAttr(key, val []byte) bool {
 	}
 	switch name {
 	case "href", "src", "xlink:href", "formaction", "action", "poster", "srcdoc", "background":
-		v := strings.ToLower(strings.TrimSpace(string(val)))
+		v := strings.ToLower(stripURLControl(strings.TrimSpace(string(val))))
 		if strings.HasPrefix(v, "javascript:") || strings.HasPrefix(v, "vbscript:") {
 			return false
 		}
 	}
 	return true
+}
+
+// stripURLControl removes ASCII control characters (<= 0x1F — tab, LF, CR,
+// FF, etc.), which browsers ignore when parsing a URL scheme, so a scheme
+// check cannot be bypassed with embedded whitespace.
+func stripURLControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r <= 0x1f {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // writeStartTag emits a start (selfClosing false) or self-closing

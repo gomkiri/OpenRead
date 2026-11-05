@@ -170,6 +170,43 @@ func TestAnnotateDropsScriptAndStyle(t *testing.T) {
 	}
 }
 
+func TestAnnotateDropsSelfClosingScript(t *testing.T) {
+	out, err := annotate.Annotate("<p>Hello <script/>alert(1)</script> world.</p>", func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, banned := range []string{"<script", "</script>"} {
+		if strings.Contains(out, banned) {
+			t.Fatalf("output must not contain %q: %s", banned, out)
+		}
+	}
+	if !strings.Contains(out, `<span data-w="Hello"`) {
+		t.Fatalf("Hello not wrapped: %s", out)
+	}
+	if !strings.Contains(out, `<span data-w="world"`) {
+		t.Fatalf("world not wrapped: %s", out)
+	}
+	if !strings.Contains(out, `<span data-w="alert"`) {
+		t.Fatalf("de-fanged script body should surface as prose: %s", out)
+	}
+}
+
+func TestAnnotateStripsJSURIsWithEmbeddedTab(t *testing.T) {
+	out, err := annotate.Annotate("<a href=\"java\tscript:alert(1)\">x</a>", func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "javascript:") {
+		t.Fatalf("embedded-tab javascript: URI must be stripped: %s", out)
+	}
+	if strings.Contains(out, "href=") {
+		t.Fatalf("href attribute must be dropped: %s", out)
+	}
+	if !strings.Contains(out, `<span data-w="x"`) {
+		t.Fatalf("x not wrapped: %s", out)
+	}
+}
+
 func TestAnnotateStripsEventHandlers(t *testing.T) {
 	out, err := annotate.Annotate(`<p onclick="alert(1)">Hi</p><img src="a.png" onerror="alert(1)"/>`, func(string) string { return "" })
 	if err != nil {
