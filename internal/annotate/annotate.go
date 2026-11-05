@@ -20,9 +20,10 @@ type textNode struct {
 
 // Annotate rewrites chapter HTML by wrapping every word token in a span that
 // carries the word's surface form, its level and its chapter-global sentence
-// index. Punctuation and whitespace are not wrapped. Tags, attributes and
-// overall structure are preserved byte-for-byte; only text-node content is
-// rewritten.
+// index. Punctuation and whitespace are not wrapped. Script and style elements
+// (and their contents) are dropped entirely, and dangerous attributes — event
+// handlers and javascript:/vbscript: URLs — are stripped; other structure is
+// preserved while text-node content is rewritten.
 //
 // The token/sentence structure is computed with a single Tokenize pass over
 // the concatenated decoded text of all text nodes in document order, so the
@@ -84,8 +85,10 @@ func collectTextNodes(input string) ([]textNode, error) {
 	}
 }
 
-// rebuild walks the HTML a second time and emits every non-text token
-// byte-for-byte while rewriting text nodes with span-wrapped words.
+// rebuild walks the HTML a second time and re-emits the sanitized structure
+// while rewriting text nodes with span-wrapped words. Script and style
+// elements and their contents are dropped entirely, and every re-emitted start
+// or self-closing tag keeps only its safe attributes.
 func rebuild(input string, nodes []textNode, toks []Token, sidx []int, level func(word string) string) (string, error) {
 	z := xhtml.NewTokenizer(strings.NewReader(input))
 	var b strings.Builder
@@ -100,26 +103,81 @@ func rebuild(input string, nodes []textNode, toks []Token, sidx []int, level fun
 			}
 			return "", z.Err()
 		case xhtml.StartTagToken:
-			if name, _ := z.TagName(); isSkippedTag(name) {
+			name, _ := z.TagName()
+			if isSkippedTag(name) {
 				skip++
+				continue
 			}
-			b.Write(z.Raw())
+			writeStartTag(&b, name, z, false)
 		case xhtml.EndTagToken:
 			if name, _ := z.TagName(); isSkippedTag(name) && skip > 0 {
 				skip--
+				continue
 			}
 			b.Write(z.Raw())
 		case xhtml.TextToken:
 			if skip == 0 {
 				tokIdx = writeAnnotatedText(&b, nodes[nodeIdx], toks, sidx, level, tokIdx)
 				nodeIdx++
-			} else {
-				b.Write(z.Raw())
 			}
+			// Skipped text (script/style content) is dropped entirely.
+		case xhtml.SelfClosingTagToken:
+			name, _ := z.TagName()
+			writeStartTag(&b, name, z, true)
 		default:
-			// SelfClosingTagToken, CommentToken, DoctypeToken.
+			// CommentToken, DoctypeToken.
 			b.Write(z.Raw())
 		}
+	}
+}
+
+// safeAttr reports whether an attribute is safe to keep. Event handler
+// attributes (names with a lower-cased "on" prefix) and URL attributes whose
+// trimmed, lower-cased value starts with "javascript:" or "vbscript:" are
+// dropped; everything else is safe.
+func safeAttr(key, val []byte) bool {
+	name := strings.ToLower(string(key))
+	if strings.HasPrefix(name, "on") {
+		return false
+	}
+	switch name {
+	case "href", "src", "xlink:href", "formaction", "action", "poster", "srcdoc", "background":
+		v := strings.ToLower(strings.TrimSpace(string(val)))
+		if strings.HasPrefix(v, "javascript:") || strings.HasPrefix(v, "vbscript:") {
+			return false
+		}
+	}
+	return true
+}
+
+// writeStartTag emits a start (selfClosing false) or self-closing
+// (selfClosing true) tag, keeping only safe attributes with their values
+// HTML-escaped for attribute content. name is the tag name already read from
+// the tokenizer (TagName is one-shot and cannot be re-read).
+func writeStartTag(b *strings.Builder, name []byte, z *xhtml.Tokenizer, selfClosing bool) {
+	b.WriteByte('<')
+	b.Write(name)
+	for {
+		key, val, more := z.TagAttr()
+		if key == nil {
+			// No (more) attributes: TagAttr returns nil, nil, false.
+			break
+		}
+		if safeAttr(key, val) {
+			b.WriteByte(' ')
+			b.Write(key)
+			b.WriteString(`="`)
+			b.WriteString(html.EscapeString(string(val)))
+			b.WriteByte('"')
+		}
+		if !more {
+			break
+		}
+	}
+	if selfClosing {
+		b.WriteString("/>")
+	} else {
+		b.WriteByte('>')
 	}
 }
 
