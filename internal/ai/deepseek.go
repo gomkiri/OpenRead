@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -27,6 +28,10 @@ var BaseURL = "https://api.deepseek.com"
 
 // Model is the DeepSeek model used for grammar explanations.
 var Model = "deepseek-flash"
+
+// httpClient bounds upstream calls so a hung DeepSeek endpoint cannot stall
+// the request indefinitely.
+var httpClient = &http.Client{Timeout: 60 * time.Second}
 
 // systemPrompt instructs the model to explain the sentence's structure and
 // fixed collocations, in Chinese, concisely.
@@ -72,9 +77,9 @@ func Explain(ctx context.Context, db *sql.DB, key, sentence string) (string, err
 	if err != nil {
 		return "", err
 	}
-	if err := cachePut(db, "ai", cacheKey, result); err != nil {
-		return "", err
-	}
+	// Best-effort cache write: a transient DB failure must not discard a paid
+	// explanation (or invite a re-bill retry), so ignore the error.
+	cachePut(db, "ai", cacheKey, result)
 	return result, nil
 }
 
@@ -98,7 +103,7 @@ func callDeepSeek(ctx context.Context, key, sentence string) (string, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("call deepseek: %w", err)
 	}

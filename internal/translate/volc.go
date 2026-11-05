@@ -31,6 +31,10 @@ var ErrNotConfigured = errors.New("api key not configured")
 // an httptest.Server URL.
 var Endpoint = "https://translate.volcengineapi.com"
 
+// httpClient bounds upstream calls so a hung 火山 endpoint cannot stall the
+// request indefinitely.
+var httpClient = &http.Client{Timeout: 15 * time.Second}
+
 // Volc V4 signing constants.
 const (
 	region  = "cn-north-1"
@@ -71,9 +75,9 @@ func Translate(ctx context.Context, db *sql.DB, accessKey, secretKey, sentence s
 	if err != nil {
 		return "", err
 	}
-	if err := cachePut(db, "translate", cacheKey, result); err != nil {
-		return "", err
-	}
+	// Best-effort cache write: a transient DB failure must not discard a paid
+	// translation (or invite a re-bill retry), so ignore the error.
+	cachePut(db, "translate", cacheKey, result)
 	return result, nil
 }
 
@@ -103,7 +107,7 @@ func callTextTranslate(ctx context.Context, accessKey, secretKey, sentence strin
 	req.Header.Set("X-Content-Sha256", sha256HexBytes(body))
 	req.Header.Set("Authorization", signV4(accessKey, secretKey, now, http.MethodPost, "/", query, body, req.URL.Host))
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("call texttranslate: %w", err)
 	}
