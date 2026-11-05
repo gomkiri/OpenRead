@@ -25,9 +25,11 @@ import (
 // ErrNotConfigured is returned when either Volc credential is empty.
 var ErrNotConfigured = errors.New("api key not configured")
 
-// Endpoint is the TextTranslate API host. The HTTP layer leaves it at the
-// production default; tests override it with an httptest.Server URL.
-var Endpoint = "https://open.volcengineapi.com"
+// Endpoint is the official TextTranslate API host
+// (translate.volcengineapi.com, not the open.volcengineapi.com gateway).
+// The HTTP layer leaves it at the production default; tests override it with
+// an httptest.Server URL.
+var Endpoint = "https://translate.volcengineapi.com"
 
 // Volc V4 signing constants.
 const (
