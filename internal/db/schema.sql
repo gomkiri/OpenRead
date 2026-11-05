@@ -1,0 +1,44 @@
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'reader'
+    CHECK (role IN ('admin','reader')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS words (
+  word TEXT PRIMARY KEY, phonetic TEXT NOT NULL DEFAULT '',
+  definition TEXT NOT NULL DEFAULT '', translation TEXT NOT NULL DEFAULT '',
+  levels TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS lemma_index (
+  surface TEXT PRIMARY KEY, base TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS books (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL DEFAULT '',
+  cover_path TEXT NOT NULL DEFAULT '', file_path TEXT NOT NULL,
+  imported_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS chapters (
+  id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', html TEXT NOT NULL,
+  UNIQUE(book_id, idx)
+);
+CREATE TABLE IF NOT EXISTS progress (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  chapter_idx INTEGER NOT NULL DEFAULT 0, sentence_idx INTEGER NOT NULL DEFAULT 0,
+  percent REAL NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, book_id)
+);
+CREATE TABLE IF NOT EXISTS cache (
+  kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (kind, key)
+);
