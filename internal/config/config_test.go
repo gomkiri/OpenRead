@@ -17,4 +17,7 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DeepSeekModel != "deepseek-flash" || cfg.DeepSeekBaseURL != "https://api.deepseek.com" {
 		t.Fatalf("bad deepseek defaults: %+v", cfg)
 	}
+	if cfg.EcdictPath != "" {
+		t.Fatalf("bad ecdict default: %+v", cfg)
+	}
 }

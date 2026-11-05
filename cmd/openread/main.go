@@ -13,6 +13,7 @@ import (
 
 	"openread/internal/config"
 	"openread/internal/db"
+	"openread/internal/ecdict"
 	"openread/internal/httpapi"
 )
 
@@ -31,6 +32,22 @@ func main() {
 		log.Fatalf("open database: %v", err)
 	}
 	defer conn.Close()
+
+	if cfg.EcdictPath != "" {
+		var count int
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM words`).Scan(&count); err != nil {
+			log.Fatalf("check dictionary: %v", err)
+		}
+		if count == 0 {
+			log.Printf("importing ECDICT dictionary from %s (first run)", cfg.EcdictPath)
+			if err := ecdict.Import(conn, cfg.EcdictPath); err != nil {
+				log.Fatalf("import ecdict: %v", err)
+			}
+			log.Printf("ecdict import complete")
+		} else {
+			log.Printf("ecdict already imported (%d words), skipping", count)
+		}
+	}
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
