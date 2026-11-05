@@ -69,7 +69,7 @@ func sentenceSpans(text string) []span {
 		}
 		j := skipClosingQuotes(text, i+1)
 		if j >= len(text) {
-			spans = append(spans, span{start, i + 1})
+			spans = append(spans, span{start, j})
 			start = j
 			i = j - 1
 			continue
@@ -81,14 +81,14 @@ func sentenceSpans(text string) []span {
 			continue
 		}
 		if k >= len(text) {
-			spans = append(spans, span{start, i + 1})
+			spans = append(spans, span{start, j})
 			start = k
 			i = k - 1
 			continue
 		}
 		r, _ := utf8.DecodeRuneInString(text[k:])
 		if unicode.IsUpper(r) || isOpeningQuote(r) {
-			spans = append(spans, span{start, i + 1})
+			spans = append(spans, span{start, j})
 			start = k
 			i = k - 1
 		}

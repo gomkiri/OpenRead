@@ -122,6 +122,15 @@ func TestSentenceMappingAgrees(t *testing.T) {
 	}
 }
 
+func TestSentencesIncludeClosingQuote(t *testing.T) {
+	text := `He said "Hello." Then he left.`
+	sents := annotate.Sentences(text)
+	want := []string{`He said "Hello."`, `Then he left.`}
+	if len(sents) != 2 || sents[0] != want[0] || sents[1] != want[1] {
+		t.Fatalf("sentences = %q, want %q", sents, want)
+	}
+}
+
 func TestSentencesNoSplitWithoutSpace(t *testing.T) {
 	// A period glued to the next word (no whitespace) is not a boundary,
 	// e.g. "3.14" or "U.S. Army" abbreviations.
