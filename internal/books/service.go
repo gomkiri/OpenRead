@@ -49,6 +49,9 @@ func Import(db *sql.DB, epubPath, dataDir string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if len(book.Chapters) == 0 {
+		return 0, fmt.Errorf("epub has no readable chapters")
+	}
 
 	level := func(word string) string {
 		if wi, ok := ecdict.Lookup(db, word); ok {
@@ -122,7 +125,7 @@ func Import(db *sql.DB, epubPath, dataDir string) (int64, error) {
 	return bookID, nil
 }
 
-// List returns the imported books, most recently imported first.
+// List returns the imported books in import order (oldest first).
 func List(db *sql.DB) ([]BookMeta, error) {
 	rows, err := db.Query(
 		`SELECT id, title, author, cover_path FROM books ORDER BY id`,

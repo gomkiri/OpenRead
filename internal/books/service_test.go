@@ -146,6 +146,55 @@ func buildEPUB(t *testing.T) string {
 	return path
 }
 
+// buildEPUBNoChapters writes a valid zip/OPF whose spine references only a
+// non-XHTML image item, so epub.Parse yields zero readable chapters.
+func buildEPUBNoChapters(t *testing.T) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "no-chapters.epub")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create epub file: %v", err)
+	}
+	defer f.Close()
+
+	zw := zip.NewWriter(f)
+	addText := func(name, content string) {
+		t.Helper()
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+
+	addText("mimetype", "application/epub+zip")
+	addText("META-INF/container.xml", `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`)
+	addText("OEBPS/content.opf", `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>No Chapters</dc:title>
+    <dc:creator>Jane Author</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="img" href="cover.jpg" media-type="image/jpeg"/>
+  </manifest>
+  <spine><itemref idref="img"/></spine>
+</package>`)
+
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	return path
+}
+
 func TestImportPipeline(t *testing.T) {
 	appDB := importedAppDB(t)
 	dataDir := t.TempDir()
@@ -244,5 +293,30 @@ func TestImportCorruptEpubRollsBack(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Errorf("dataDir has %d leftover files after failed import, want 0", len(entries))
+	}
+}
+
+func TestImportZeroChapterEpubErrors(t *testing.T) {
+	appDB := importedAppDB(t)
+	dataDir := t.TempDir()
+
+	if _, err := books.Import(appDB, buildEPUBNoChapters(t), dataDir); err == nil {
+		t.Fatal("Import of epub with zero readable chapters returned nil error")
+	}
+
+	list, err := books.List(appDB)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 0 {
+		t.Errorf("List after zero-chapter import length = %d, want 0", len(list))
+	}
+
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		t.Fatalf("ReadDir dataDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("dataDir has %d leftover files after zero-chapter import, want 0", len(entries))
 	}
 }
