@@ -5,3 +5,7 @@ web/node_modules/
 web/dist/
 *.epub
 .DS_Store
+
+# Local agent tooling (duplicated openspec skill dirs)
+.claude/
+.dsh/
