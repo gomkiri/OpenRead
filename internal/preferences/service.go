@@ -5,6 +5,7 @@ package preferences
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -25,6 +26,25 @@ const (
 	LevelTOEFL = "toefl"
 	LevelIELTS = "ielts"
 	LevelGRE   = "gre"
+)
+
+// Allowed value ranges for the numeric preferences.
+const (
+	MinFontSize   = 14
+	MaxFontSize   = 28
+	MinLineHeight = 1.5
+	MaxLineHeight = 2.2
+	MinParaGap    = 0.5
+	MaxParaGap    = 1.5
+	MinPageWidth  = 32
+	MaxPageWidth  = 52
+)
+
+// Sentinel errors returned when a preference value is outside its allowed set.
+var (
+	ErrInvalidTheme = errors.New("invalid theme")
+	ErrInvalidLevel = errors.New("invalid level")
+	ErrInvalidRange = errors.New("invalid preference value out of range")
 )
 
 // Preferences is one account's reading preferences.
@@ -66,8 +86,12 @@ func Get(db *sql.DB, userID int64) (Preferences, error) {
 	return p, nil
 }
 
-// Set writes userID's preferences, inserting on first use.
+// Set writes userID's preferences, inserting on first use. Values outside the
+// allowed sets are rejected and nothing is written.
 func Set(db *sql.DB, userID int64, p Preferences) error {
+	if err := Validate(p); err != nil {
+		return err
+	}
 	_, err := db.Exec(`
         INSERT INTO preferences(user_id, font_size, line_height, para_gap, page_width, theme, level)
         VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -82,6 +106,34 @@ func Set(db *sql.DB, userID int64, p Preferences) error {
 		userID, p.FontSize, p.LineHeight, p.ParaGap, p.PageWidth, p.Theme, p.Level)
 	if err != nil {
 		return fmt.Errorf("set preferences: %w", err)
+	}
+	return nil
+}
+
+// Validate reports whether p's values are within the allowed sets. It returns
+// ErrInvalidTheme, ErrInvalidLevel or ErrInvalidRange.
+func Validate(p Preferences) error {
+	switch p.Theme {
+	case ThemeLight, ThemeSepia, ThemeDark:
+	default:
+		return fmt.Errorf("%w: %q", ErrInvalidTheme, p.Theme)
+	}
+	switch p.Level {
+	case LevelGK, LevelCET4, LevelCET6, LevelKY, LevelTOEFL, LevelIELTS, LevelGRE:
+	default:
+		return fmt.Errorf("%w: %q", ErrInvalidLevel, p.Level)
+	}
+	if p.FontSize < MinFontSize || p.FontSize > MaxFontSize {
+		return fmt.Errorf("%w: font_size %d", ErrInvalidRange, p.FontSize)
+	}
+	if p.LineHeight < MinLineHeight || p.LineHeight > MaxLineHeight {
+		return fmt.Errorf("%w: line_height %v", ErrInvalidRange, p.LineHeight)
+	}
+	if p.ParaGap < MinParaGap || p.ParaGap > MaxParaGap {
+		return fmt.Errorf("%w: para_gap %v", ErrInvalidRange, p.ParaGap)
+	}
+	if p.PageWidth < MinPageWidth || p.PageWidth > MaxPageWidth {
+		return fmt.Errorf("%w: page_width %v", ErrInvalidRange, p.PageWidth)
 	}
 	return nil
 }

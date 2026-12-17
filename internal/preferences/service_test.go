@@ -2,17 +2,21 @@ package preferences_test
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"openread/internal/db"
 	"openread/internal/preferences"
 )
 
-// newTestDB opens a fresh application database in a temp dir.
-func newTestDB(t *testing.T) *sql.DB {
+// userSeq makes each generated username unique within a test binary.
+var userSeq atomic.Int64
+
+// newAppDB opens a fresh application database in a temp dir.
+func newAppDB(t *testing.T) *sql.DB {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
 	conn, err := db.Open(path)
@@ -28,8 +32,8 @@ func newTestDB(t *testing.T) *sql.DB {
 // enforced, so a preferences row can only reference a real user.
 func newUser(t *testing.T, conn *sql.DB) int64 {
 	t.Helper()
-	res, err := conn.Exec(`INSERT INTO users(username, password_hash, role) VALUES(?, 'x', 'reader')`,
-		fmt.Sprintf("u%d", time.Now().UnixNano()))
+	name := fmt.Sprintf("u%d", userSeq.Add(1))
+	res, err := conn.Exec(`INSERT INTO users(username, password_hash, role) VALUES(?, 'x', 'reader')`, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,29 +45,34 @@ func newUser(t *testing.T, conn *sql.DB) int64 {
 }
 
 func TestGetReturnsDefaultsWhenNoRow(t *testing.T) {
-	db := newTestDB(t)
-	uid := newUser(t, db)
-	got, err := preferences.Get(db, uid)
+	conn := newAppDB(t)
+	uid := newUser(t, conn)
+	got, err := preferences.Get(conn, uid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := preferences.Default()
+	// Literal values, not preferences.Default(): this pins the numbers so the
+	// schema.sql DEFAULT clauses and Default() cannot drift apart.
+	want := preferences.Preferences{
+		FontSize: 17, LineHeight: 1.85, ParaGap: 1.0,
+		PageWidth: 42.0, Theme: "light", Level: "cet4",
+	}
 	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
 
 func TestSetThenGetRoundTrips(t *testing.T) {
-	db := newTestDB(t)
-	uid := newUser(t, db)
+	conn := newAppDB(t)
+	uid := newUser(t, conn)
 	want := preferences.Preferences{
 		FontSize: 22, LineHeight: 2.0, ParaGap: 1.4,
 		PageWidth: 48, Theme: "dark", Level: "cet6",
 	}
-	if err := preferences.Set(db, uid, want); err != nil {
+	if err := preferences.Set(conn, uid, want); err != nil {
 		t.Fatal(err)
 	}
-	got, err := preferences.Get(db, uid)
+	got, err := preferences.Get(conn, uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,39 +82,161 @@ func TestSetThenGetRoundTrips(t *testing.T) {
 }
 
 func TestSetOverwritesPreviousRow(t *testing.T) {
-	db := newTestDB(t)
-	uid := newUser(t, db)
-	if err := preferences.Set(db, uid, preferences.Default()); err != nil {
+	conn := newAppDB(t)
+	uid := newUser(t, conn)
+	if err := preferences.Set(conn, uid, preferences.Default()); err != nil {
 		t.Fatal(err)
 	}
-	second := preferences.Default()
-	second.FontSize = 28
-	if err := preferences.Set(db, uid, second); err != nil {
+	// Every column differs from the default, so a forgotten column in the
+	// upsert's DO UPDATE SET would show up here.
+	second := preferences.Preferences{
+		FontSize: 28, LineHeight: 2.2, ParaGap: 0.5,
+		PageWidth: 52, Theme: "sepia", Level: "gre",
+	}
+	if err := preferences.Set(conn, uid, second); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := preferences.Get(db, uid)
-	if got.FontSize != 28 {
-		t.Fatalf("font size = %d, want 28", got.FontSize)
+	got, err := preferences.Get(conn, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != second {
+		t.Fatalf("got %+v, want %+v", got, second)
 	}
 }
 
 func TestSetIsPerUser(t *testing.T) {
-	db := newTestDB(t)
-	uidA := newUser(t, db)
-	uidB := newUser(t, db)
+	conn := newAppDB(t)
+	uidA := newUser(t, conn)
+	uidB := newUser(t, conn)
 	a := preferences.Default()
 	a.FontSize = 20
-	if err := preferences.Set(db, uidA, a); err != nil {
+	if err := preferences.Set(conn, uidA, a); err != nil {
 		t.Fatal(err)
 	}
 	b := preferences.Default()
 	b.FontSize = 14
-	if err := preferences.Set(db, uidB, b); err != nil {
+	if err := preferences.Set(conn, uidB, b); err != nil {
 		t.Fatal(err)
 	}
-	got1, _ := preferences.Get(db, uidA)
-	got2, _ := preferences.Get(db, uidB)
+	got1, err := preferences.Get(conn, uidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got2, err := preferences.Get(conn, uidB)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got1.FontSize != 20 || got2.FontSize != 14 {
 		t.Fatalf("users leaked prefs: %d %d", got1.FontSize, got2.FontSize)
+	}
+}
+
+func TestDefaultValuesAreExact(t *testing.T) {
+	// The defaults live in two places: the schema.sql DEFAULT clauses and
+	// preferences.Default(). This test pins the literal values so the two
+	// cannot drift apart.
+	want := preferences.Preferences{
+		FontSize: 17, LineHeight: 1.85, ParaGap: 1.0,
+		PageWidth: 42.0, Theme: "light", Level: "cet4",
+	}
+	if got := preferences.Default(); got != want {
+		t.Fatalf("Default() = %+v, want %+v", got, want)
+	}
+}
+
+func TestSetRejectsInvalidTheme(t *testing.T) {
+	conn := newAppDB(t)
+	uid := newUser(t, conn)
+	p := preferences.Default()
+	p.Theme = "rainbow"
+	err := preferences.Set(conn, uid, p)
+	if !errors.Is(err, preferences.ErrInvalidTheme) {
+		t.Fatalf("err = %v, want ErrInvalidTheme", err)
+	}
+	// The rejected value must not have been stored.
+	got, err := preferences.Get(conn, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Theme != "light" {
+		t.Fatalf("theme = %q, want the default light", got.Theme)
+	}
+}
+
+func TestSetRejectsInvalidLevel(t *testing.T) {
+	conn := newAppDB(t)
+	uid := newUser(t, conn)
+	p := preferences.Default()
+	p.Level = "banana"
+	err := preferences.Set(conn, uid, p)
+	if !errors.Is(err, preferences.ErrInvalidLevel) {
+		t.Fatalf("err = %v, want ErrInvalidLevel", err)
+	}
+}
+
+func TestSetRejectsOutOfRangeValues(t *testing.T) {
+	conn := newAppDB(t)
+	uid := newUser(t, conn)
+	cases := []struct {
+		name string
+		mod  func(*preferences.Preferences)
+	}{
+		{"font size too small", func(p *preferences.Preferences) { p.FontSize = 13 }},
+		{"font size too large", func(p *preferences.Preferences) { p.FontSize = 29 }},
+		{"line height too small", func(p *preferences.Preferences) { p.LineHeight = 1.4 }},
+		{"line height too large", func(p *preferences.Preferences) { p.LineHeight = 2.3 }},
+		{"para gap too small", func(p *preferences.Preferences) { p.ParaGap = 0.4 }},
+		{"para gap too large", func(p *preferences.Preferences) { p.ParaGap = 1.6 }},
+		{"page width too small", func(p *preferences.Preferences) { p.PageWidth = 31 }},
+		{"page width too large", func(p *preferences.Preferences) { p.PageWidth = 53 }},
+	}
+	for _, c := range cases {
+		p := preferences.Default()
+		c.mod(&p)
+		err := preferences.Set(conn, uid, p)
+		if !errors.Is(err, preferences.ErrInvalidRange) {
+			t.Errorf("%s: err = %v, want ErrInvalidRange", c.name, err)
+		}
+	}
+}
+
+func TestSetAcceptsBoundaryValues(t *testing.T) {
+	conn := newAppDB(t)
+	uid := newUser(t, conn)
+	p := preferences.Preferences{
+		FontSize: 14, LineHeight: 1.5, ParaGap: 0.5,
+		PageWidth: 32, Theme: "dark", Level: "gre",
+	}
+	if err := preferences.Set(conn, uid, p); err != nil {
+		t.Fatalf("boundary values rejected: %v", err)
+	}
+	got, err := preferences.Get(conn, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != p {
+		t.Fatalf("got %+v, want %+v", got, p)
+	}
+}
+
+func TestValidateReportsSentinelErrors(t *testing.T) {
+	if err := preferences.Validate(preferences.Default()); err != nil {
+		t.Fatalf("Default() rejected by Validate: %v", err)
+	}
+	p := preferences.Default()
+	p.Theme = "neon"
+	if err := preferences.Validate(p); !errors.Is(err, preferences.ErrInvalidTheme) {
+		t.Fatalf("err = %v, want ErrInvalidTheme", err)
+	}
+	p = preferences.Default()
+	p.Level = "zzz"
+	if err := preferences.Validate(p); !errors.Is(err, preferences.ErrInvalidLevel) {
+		t.Fatalf("err = %v, want ErrInvalidLevel", err)
+	}
+	p = preferences.Default()
+	p.PageWidth = 0
+	if err := preferences.Validate(p); !errors.Is(err, preferences.ErrInvalidRange) {
+		t.Fatalf("err = %v, want ErrInvalidRange", err)
 	}
 }

@@ -17,7 +17,7 @@ func TestOpenMigrate(t *testing.T) {
 
 	wantTables := []string{
 		"users", "sessions", "settings", "words", "lemma_index",
-		"books", "chapters", "progress", "cache",
+		"books", "chapters", "progress", "cache", "preferences",
 	}
 	for _, name := range wantTables {
 		var n int
