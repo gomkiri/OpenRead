@@ -43,6 +43,11 @@ type bookMetaDTO struct {
 	Title    string `json:"title"`
 	Author   string `json:"author"`
 	HasCover bool   `json:"has_cover"`
+	// The caller's own reading position for this book. A user without a
+	// progress row gets zeros, never a missing field.
+	ChapterIdx  int     `json:"chapter_idx"`
+	SentenceIdx int     `json:"sentence_idx"`
+	Percent     float64 `json:"percent"`
 }
 
 type chapterMetaDTO struct {
@@ -205,7 +210,8 @@ func (s *server) handleMe(w http.ResponseWriter, r *http.Request) {
 // --- books ---
 
 func (s *server) handleListBooks(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireUser(w, r); !ok {
+	u, ok := requireUser(w, r)
+	if !ok {
 		return
 	}
 	metas, err := books.List(s.db)
@@ -216,6 +222,16 @@ func (s *server) handleListBooks(w http.ResponseWriter, r *http.Request) {
 	out := make([]bookMetaDTO, len(metas))
 	for i, m := range metas {
 		out[i] = bookMetaDTO{ID: m.ID, Title: m.Title, Author: m.Author, HasCover: m.HasCover}
+		// The progress of the caller, not of every user: the books package
+		// stays unaware of the progress package.
+		p, err := progress.Get(s.db, u.ID, m.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "read progress failed")
+			return
+		}
+		out[i].ChapterIdx = p.ChapterIdx
+		out[i].SentenceIdx = p.SentenceIdx
+		out[i].Percent = p.Percent
 	}
 	writeJSON(w, http.StatusOK, out)
 }

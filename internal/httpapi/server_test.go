@@ -22,6 +22,7 @@ import (
 	"openread/internal/db"
 	"openread/internal/ecdict"
 	"openread/internal/httpapi"
+	"openread/internal/progress"
 )
 
 // newAppDB opens a fresh application database with the embedded schema.
@@ -944,5 +945,145 @@ func TestDeleteUserCanDeleteAnotherAdminWhileOneRemains(t *testing.T) {
 	}
 	if userExists(t, admin, base, "admin2") {
 		t.Error("the second administrator is still listed after being deleted")
+	}
+}
+
+// importBook uploads the one-chapter EPUB through the admin API and returns
+// the id of the imported book.
+func importBook(t *testing.T, admin *http.Client, base string) int64 {
+	t.Helper()
+	resp, body := postEpub(t, admin, base+"/api/books/import", buildOneChapterEPUB(t))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("import status %d: %s", resp.StatusCode, body)
+	}
+	var imported struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(body), &imported); err != nil {
+		t.Fatalf("decode import body %q: %v", body, err)
+	}
+	if imported.ID == 0 {
+		t.Fatal("import returned zero book id")
+	}
+	return imported.ID
+}
+
+// bookListDTO mirrors one entry of the book list response.
+type bookListDTO struct {
+	ID          int64   `json:"id"`
+	Title       string  `json:"title"`
+	Author      string  `json:"author"`
+	HasCover    bool    `json:"has_cover"`
+	ChapterIdx  int     `json:"chapter_idx"`
+	SentenceIdx int     `json:"sentence_idx"`
+	Percent     float64 `json:"percent"`
+}
+
+// listBooks decodes the book list response into its DTOs.
+func listBooks(t *testing.T, client *http.Client, base string) []bookListDTO {
+	t.Helper()
+	resp, body := get(t, client, base+"/api/books")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list books status %d: %s", resp.StatusCode, body)
+	}
+	var out []bookListDTO
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatalf("decode books body %q: %v", body, err)
+	}
+	return out
+}
+
+func TestListBooksIncludesUserProgress(t *testing.T) {
+	base, appDB := testServer(t)
+	admin := adminClient(t, base)
+	bookID := importBook(t, admin, base)
+	adminID := currentUserID(t, admin, base)
+
+	if err := progress.Set(appDB, adminID, bookID, progress.Progress{
+		ChapterIdx:  2,
+		SentenceIdx: 30,
+		Percent:     42.5,
+	}); err != nil {
+		t.Fatalf("progress.Set: %v", err)
+	}
+
+	books := listBooks(t, admin, base)
+	if len(books) != 1 {
+		t.Fatalf("got %d books, want 1", len(books))
+	}
+	b := books[0]
+	if b.ChapterIdx != 2 || b.SentenceIdx != 30 || b.Percent != 42.5 {
+		t.Errorf("book progress = chapter %d sentence %d percent %v, want chapter 2 sentence 30 percent 42.5",
+			b.ChapterIdx, b.SentenceIdx, b.Percent)
+	}
+}
+
+func TestListBooksProgressIsZeroWhenNone(t *testing.T) {
+	base, _ := testServer(t)
+	admin := adminClient(t, base)
+	importBook(t, admin, base)
+
+	resp, body := get(t, admin, base+"/api/books")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list books status %d: %s", resp.StatusCode, body)
+	}
+
+	// The progress fields must be present, not missing or null: the frontend
+	// renders a progress bar straight from them.
+	var raw []map[string]any
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		t.Fatalf("decode books body %q: %v", body, err)
+	}
+	if len(raw) != 1 {
+		t.Fatalf("got %d books, want 1", len(raw))
+	}
+	for _, k := range []string{"chapter_idx", "sentence_idx", "percent"} {
+		v, ok := raw[0][k]
+		if !ok {
+			t.Errorf("book list entry is missing the %q field: %s", k, body)
+			continue
+		}
+		if v == nil {
+			t.Errorf("book list entry has a null %q field: %s", k, body)
+			continue
+		}
+		if f, ok := v.(float64); !ok || f != 0 {
+			t.Errorf("book list entry %q = %v, want 0", k, v)
+		}
+	}
+}
+
+func TestListBooksProgressIsPerUser(t *testing.T) {
+	base, appDB := testServer(t)
+	admin := adminClient(t, base)
+	bookID := importBook(t, admin, base)
+	alice := readerClient(t, base, "alice")
+	bob := readerClient(t, base, "bob")
+	aliceID := currentUserID(t, alice, base)
+
+	if err := progress.Set(appDB, aliceID, bookID, progress.Progress{
+		ChapterIdx:  1,
+		SentenceIdx: 5,
+		Percent:     50,
+	}); err != nil {
+		t.Fatalf("progress.Set: %v", err)
+	}
+
+	aliceBooks := listBooks(t, alice, base)
+	if len(aliceBooks) != 1 {
+		t.Fatalf("alice got %d books, want 1", len(aliceBooks))
+	}
+	if aliceBooks[0].Percent != 50 || aliceBooks[0].ChapterIdx != 1 || aliceBooks[0].SentenceIdx != 5 {
+		t.Errorf("alice progress = chapter %d sentence %d percent %v, want chapter 1 sentence 5 percent 50",
+			aliceBooks[0].ChapterIdx, aliceBooks[0].SentenceIdx, aliceBooks[0].Percent)
+	}
+
+	bobBooks := listBooks(t, bob, base)
+	if len(bobBooks) != 1 {
+		t.Fatalf("bob got %d books, want 1", len(bobBooks))
+	}
+	if bobBooks[0].Percent != 0 || bobBooks[0].ChapterIdx != 0 || bobBooks[0].SentenceIdx != 0 {
+		t.Errorf("bob progress = chapter %d sentence %d percent %v, want all zeros",
+			bobBooks[0].ChapterIdx, bobBooks[0].SentenceIdx, bobBooks[0].Percent)
 	}
 }
