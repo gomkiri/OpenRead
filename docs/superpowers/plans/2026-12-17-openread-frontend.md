@@ -152,7 +152,8 @@ web/
 ```go
 func TestGetReturnsDefaultsWhenNoRow(t *testing.T) {
     db := newTestDB(t)
-    got, err := preferences.Get(db, 42)
+    uid := newUser(t, db)
+    got, err := preferences.Get(db, uid)
     if err != nil {
         t.Fatal(err)
     }
@@ -164,14 +165,15 @@ func TestGetReturnsDefaultsWhenNoRow(t *testing.T) {
 
 func TestSetThenGetRoundTrips(t *testing.T) {
     db := newTestDB(t)
+    uid := newUser(t, db)
     want := preferences.Preferences{
         FontSize: 22, LineHeight: 2.0, ParaGap: 1.4,
         PageWidth: 48, Theme: "dark", Level: "cet6",
     }
-    if err := preferences.Set(db, 42, want); err != nil {
+    if err := preferences.Set(db, uid, want); err != nil {
         t.Fatal(err)
     }
-    got, err := preferences.Get(db, 42)
+    got, err := preferences.Get(db, uid)
     if err != nil {
         t.Fatal(err)
     }
@@ -182,15 +184,16 @@ func TestSetThenGetRoundTrips(t *testing.T) {
 
 func TestSetOverwritesPreviousRow(t *testing.T) {
     db := newTestDB(t)
-    if err := preferences.Set(db, 42, preferences.Default()); err != nil {
+    uid := newUser(t, db)
+    if err := preferences.Set(db, uid, preferences.Default()); err != nil {
         t.Fatal(err)
     }
     second := preferences.Default()
     second.FontSize = 28
-    if err := preferences.Set(db, 42, second); err != nil {
+    if err := preferences.Set(db, uid, second); err != nil {
         t.Fatal(err)
     }
-    got, _ := preferences.Get(db, 42)
+    got, _ := preferences.Get(db, uid)
     if got.FontSize != 28 {
         t.Fatalf("font size = %d, want 28", got.FontSize)
     }
@@ -198,40 +201,60 @@ func TestSetOverwritesPreviousRow(t *testing.T) {
 
 func TestSetIsPerUser(t *testing.T) {
     db := newTestDB(t)
+    uidA := newUser(t, db)
+    uidB := newUser(t, db)
     a := preferences.Default()
     a.FontSize = 20
-    if err := preferences.Set(db, 1, a); err != nil {
+    if err := preferences.Set(db, uidA, a); err != nil {
         t.Fatal(err)
     }
     b := preferences.Default()
     b.FontSize = 14
-    if err := preferences.Set(db, 2, b); err != nil {
+    if err := preferences.Set(db, uidB, b); err != nil {
         t.Fatal(err)
     }
-    got1, _ := preferences.Get(db, 1)
-    got2, _ := preferences.Get(db, 2)
+    got1, _ := preferences.Get(db, uidA)
+    got2, _ := preferences.Get(db, uidB)
     if got1.FontSize != 20 || got2.FontSize != 14 {
         t.Fatalf("users leaked prefs: %d %d", got1.FontSize, got2.FontSize)
     }
 }
 ```
 
-`newTestDB(t)` 在**同一个文件**里定义（Go 跨包共享测试 helper 很麻烦，每个包自己写一份，与现有 `internal/settings/service_test.go` 的做法一致）：
+两个测试 helper 定义在**同一个文件**里（Go 跨包共享测试 helper 很麻烦，每个包自己写一份，与现有 `internal/settings/service_test.go` 的做法一致）：
 
 ```go
+// newTestDB opens a fresh application database in a temp dir.
 func newTestDB(t *testing.T) *sql.DB {
     t.Helper()
     path := filepath.Join(t.TempDir(), "test.db")
-    db, err := db.Open(path)
+    conn, err := db.Open(path)
     if err != nil {
         t.Fatal(err)
     }
-    t.Cleanup(func() { db.Close() })
-    return db
+    t.Cleanup(func() { conn.Close() })
+    return conn
+}
+
+// newUser inserts a reader row and returns its id. The preferences table
+// has a foreign key to users(id) and the database runs with foreign keys
+// enforced, so a preferences row can only reference a real user.
+func newUser(t *testing.T, conn *sql.DB) int64 {
+    t.Helper()
+    res, err := conn.Exec(`INSERT INTO users(username, password_hash, role) VALUES(?, 'x', 'reader')`,
+        fmt.Sprintf("u%d", time.Now().UnixNano()))
+    if err != nil {
+        t.Fatal(err)
+    }
+    id, err := res.LastInsertId()
+    if err != nil {
+        t.Fatal(err)
+    }
+    return id
 }
 ```
 
-需要 `import "openread/internal/db"`。
+需要 `import "openread/internal/db"`（以及 `fmt`、`time`、`database/sql`、`path/filepath`）。
 
 - [ ] **Step 2: 运行测试确认失败**
 
@@ -256,6 +279,8 @@ CREATE TABLE IF NOT EXISTS preferences (
 ```
 
 （`db.Open` 每次启动都重跑 `schema.sql`，且全部是 `CREATE TABLE IF NOT EXISTS`，所以加进 schema.sql 即自动迁移已有库。）
+
+**注意外键**：`preferences.user_id` 有 `REFERENCES users(id) ON DELETE CASCADE`，且数据库以 `_foreign_keys=on` 打开（`internal/db/db.go` 的 `dsn`）。所以 `preferences.Set` 的 `userID` **必须是一个真实存在的用户 id**，否则 INSERT 会因外键约束失败。测试里的 `newUser` helper 就是为此存在的。
 
 - [ ] **Step 4: 实现 service**
 
