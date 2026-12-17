@@ -316,25 +316,48 @@ func currentUserID(t *testing.T, client *http.Client, base string) int64 {
 	return u.ID
 }
 
-// userExists reports whether the admin users list still contains username.
-func userExists(t *testing.T, admin *http.Client, base, username string) bool {
+// listedUser is one entry of the admin users list.
+type listedUser struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	Role     string `json:"role"`
+}
+
+// listUsers returns the users the admin API lists.
+func listUsers(t *testing.T, admin *http.Client, base string) []listedUser {
 	t.Helper()
 	resp, body := get(t, admin, base+"/api/admin/users")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("list users status %d: %s", resp.StatusCode, body)
 	}
-	var users []struct {
-		Username string `json:"username"`
-	}
+	var users []listedUser
 	if err := json.Unmarshal([]byte(body), &users); err != nil {
 		t.Fatalf("decode users body %q: %v", body, err)
 	}
-	for _, u := range users {
+	return users
+}
+
+// userExists reports whether the admin users list still contains username.
+func userExists(t *testing.T, admin *http.Client, base, username string) bool {
+	t.Helper()
+	for _, u := range listUsers(t, admin, base) {
 		if u.Username == username {
 			return true
 		}
 	}
 	return false
+}
+
+// adminCount counts the administrators the admin API lists.
+func adminCount(t *testing.T, admin *http.Client, base string) int {
+	t.Helper()
+	n := 0
+	for _, u := range listUsers(t, admin, base) {
+		if u.Role == "admin" {
+			n++
+		}
+	}
+	return n
 }
 
 // decodeSettings decodes an admin settings response body.
@@ -902,7 +925,12 @@ func TestDeleteUserCannotDeleteSelf(t *testing.T) {
 	login(t, still, base, "admin", "adminpw")
 }
 
-func TestDeleteUserCannotDeleteLastAdmin(t *testing.T) {
+// TestDeleteUserCannotDeleteSoleAdmin pins the observable promise of the
+// delete endpoint: the sole administrator of a deployment cannot be deleted.
+// Over HTTP that refusal comes from the self-delete guard, because an
+// administrator can only delete a *different* user. The last-admin rule lives
+// in auth.DeleteUser, where it is enforced atomically.
+func TestDeleteUserCannotDeleteSoleAdmin(t *testing.T) {
 	base, _ := testServer(t)
 	admin := adminClient(t, base)
 	reader := readerClient(t, base, "reader")
@@ -921,10 +949,13 @@ func TestDeleteUserCannotDeleteLastAdmin(t *testing.T) {
 	selfID := currentUserID(t, admin, base)
 	resp, body = do(t, admin, "DELETE", fmt.Sprintf("%s/api/admin/users/%d", base, selfID), nil, "")
 	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("delete the last admin status %d, want 400: %s", resp.StatusCode, body)
+		t.Fatalf("delete the sole admin status %d, want 400: %s", resp.StatusCode, body)
+	}
+	if n := adminCount(t, admin, base); n != 1 {
+		t.Errorf("admin count = %d, want 1", n)
 	}
 	if !userExists(t, admin, base, "admin") {
-		t.Error("the last administrator disappeared after the refused delete")
+		t.Error("the sole administrator disappeared after the refused delete")
 	}
 	still := newClient(t)
 	login(t, still, base, "admin", "adminpw")
@@ -945,6 +976,48 @@ func TestDeleteUserCanDeleteAnotherAdminWhileOneRemains(t *testing.T) {
 	}
 	if userExists(t, admin, base, "admin2") {
 		t.Error("the second administrator is still listed after being deleted")
+	}
+
+	// Exactly one administrator is left and it still works.
+	if n := adminCount(t, admin, base); n != 1 {
+		t.Errorf("admin count = %d, want 1", n)
+	}
+	still := newClient(t)
+	login(t, still, base, "admin", "adminpw")
+
+	// The remaining administrator cannot delete itself either.
+	selfID := currentUserID(t, admin, base)
+	resp, body = do(t, admin, "DELETE", fmt.Sprintf("%s/api/admin/users/%d", base, selfID), nil, "")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("delete the remaining admin status %d, want 400: %s", resp.StatusCode, body)
+	}
+	if n := adminCount(t, admin, base); n != 1 {
+		t.Errorf("admin count = %d, want 1", n)
+	}
+}
+
+func TestDeleteUserReaderForbidden(t *testing.T) {
+	base, _ := testServer(t)
+	admin := adminClient(t, base)
+	reader := readerClient(t, base, "reader")
+	readerID := currentUserID(t, reader, base)
+
+	resp, body := do(t, reader, "DELETE", fmt.Sprintf("%s/api/admin/users/%d", base, readerID), nil, "")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("reader delete status %d, want 403: %s", resp.StatusCode, body)
+	}
+	if !userExists(t, admin, base, "reader") {
+		t.Error("the reader account disappeared after the forbidden delete")
+	}
+}
+
+func TestDeleteUserUnknownTarget(t *testing.T) {
+	base, _ := testServer(t)
+	admin := adminClient(t, base)
+
+	resp, body := do(t, admin, "DELETE", fmt.Sprintf("%s/api/admin/users/%d", base, 9999), nil, "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("delete unknown user status %d, want 404: %s", resp.StatusCode, body)
 	}
 }
 

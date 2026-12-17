@@ -2,8 +2,10 @@ package auth_test
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,5 +163,224 @@ func TestAuthenticateRejectsExpiredToken(t *testing.T) {
 
 	if _, err := auth.Authenticate(appDB, expired); err == nil {
 		t.Fatal("expected error for expired token")
+	}
+}
+
+// createUser inserts a user with the given role and returns its id.
+func createUser(t *testing.T, appDB *sql.DB, username, role string) int64 {
+	t.Helper()
+	if err := auth.CreateUser(appDB, username, "pw-"+username, role); err != nil {
+		t.Fatalf("CreateUser %q: %v", username, err)
+	}
+	var id int64
+	if err := appDB.QueryRow(`SELECT id FROM users WHERE username = ?`, username).Scan(&id); err != nil {
+		t.Fatalf("find user %q: %v", username, err)
+	}
+	return id
+}
+
+// adminCount counts the administrator rows.
+func adminCount(t *testing.T, appDB *sql.DB) int {
+	t.Helper()
+	var n int
+	if err := appDB.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin'`).Scan(&n); err != nil {
+		t.Fatalf("count admins: %v", err)
+	}
+	return n
+}
+
+// userRowExists reports whether the user row with the given id is still there.
+func userRowExists(t *testing.T, appDB *sql.DB, id int64) bool {
+	t.Helper()
+	var n int
+	if err := appDB.QueryRow(`SELECT COUNT(*) FROM users WHERE id = ?`, id).Scan(&n); err != nil {
+		t.Fatalf("count user %d: %v", id, err)
+	}
+	return n > 0
+}
+
+func TestUsersCount(t *testing.T) {
+	appDB := newAppDB(t)
+
+	n, err := auth.UsersCount(appDB)
+	if err != nil {
+		t.Fatalf("UsersCount: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("UsersCount = %d, want 0 on an empty database", n)
+	}
+
+	createUser(t, appDB, "one", "reader")
+	createUser(t, appDB, "two", "reader")
+
+	n, err = auth.UsersCount(appDB)
+	if err != nil {
+		t.Fatalf("UsersCount: %v", err)
+	}
+	if n != 2 {
+		t.Errorf("UsersCount = %d, want 2", n)
+	}
+}
+
+// TestUsersCountAgreesWithSetupAdmin pins the rule both the setup endpoint
+// and SetupAdmin rely on: the deployment needs its first administrator exactly
+// while the users table is empty.
+func TestUsersCountAgreesWithSetupAdmin(t *testing.T) {
+	appDB := newAppDB(t)
+
+	n, err := auth.UsersCount(appDB)
+	if err != nil {
+		t.Fatalf("UsersCount: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("UsersCount = %d, want 0 on an empty database", n)
+	}
+	if _, err := auth.SetupAdmin(appDB, "owner", "ownerpass"); err != nil {
+		t.Fatalf("SetupAdmin on an empty database: %v", err)
+	}
+
+	n, err = auth.UsersCount(appDB)
+	if err != nil {
+		t.Fatalf("UsersCount: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("UsersCount = %d, want 1 after the setup", n)
+	}
+	// While a user exists, SetupAdmin must refuse: the two must never
+	// disagree about whether the deployment still needs its first admin.
+	if _, err := auth.SetupAdmin(appDB, "other", "otherpass"); err == nil {
+		t.Error("SetupAdmin must refuse while users exist")
+	}
+}
+
+func TestDeleteUserRefusesSelf(t *testing.T) {
+	appDB := newAppDB(t)
+	adminID := createUser(t, appDB, "owner", "admin")
+
+	err := auth.DeleteUser(appDB, adminID, adminID)
+	if !errors.Is(err, auth.ErrDeleteSelf) {
+		t.Fatalf("DeleteUser(self) error = %v, want ErrDeleteSelf", err)
+	}
+	if !userRowExists(t, appDB, adminID) {
+		t.Error("the actor's own row must still exist")
+	}
+}
+
+func TestDeleteUserRemovesReader(t *testing.T) {
+	appDB := newAppDB(t)
+	adminID := createUser(t, appDB, "owner", "admin")
+	readerID := createUser(t, appDB, "reader1", "reader")
+
+	if err := auth.DeleteUser(appDB, adminID, readerID); err != nil {
+		t.Fatalf("DeleteUser(reader): %v", err)
+	}
+	if userRowExists(t, appDB, readerID) {
+		t.Error("the reader row is still there after the delete")
+	}
+	if adminCount(t, appDB) != 1 {
+		t.Errorf("admin count = %d, want 1", adminCount(t, appDB))
+	}
+}
+
+func TestDeleteUserRemovesCoAdminWhileAnotherRemains(t *testing.T) {
+	appDB := newAppDB(t)
+	admin1 := createUser(t, appDB, "admin1", "admin")
+	admin2 := createUser(t, appDB, "admin2", "admin")
+
+	if err := auth.DeleteUser(appDB, admin1, admin2); err != nil {
+		t.Fatalf("DeleteUser(co-admin): %v", err)
+	}
+	if userRowExists(t, appDB, admin2) {
+		t.Error("the co-admin row is still there after the delete")
+	}
+	if n := adminCount(t, appDB); n != 1 {
+		t.Errorf("admin count = %d, want 1", n)
+	}
+}
+
+func TestDeleteUserRefusesLastAdmin(t *testing.T) {
+	appDB := newAppDB(t)
+	adminID := createUser(t, appDB, "owner", "admin")
+	otherID := createUser(t, appDB, "other", "reader")
+
+	err := auth.DeleteUser(appDB, otherID, adminID)
+	if !errors.Is(err, auth.ErrDeleteLastAdmin) {
+		t.Fatalf("DeleteUser(last admin) error = %v, want ErrDeleteLastAdmin", err)
+	}
+	if n := adminCount(t, appDB); n != 1 {
+		t.Errorf("admin count = %d, want 1", n)
+	}
+	if !userRowExists(t, appDB, adminID) {
+		t.Error("the last administrator's row must still exist")
+	}
+}
+
+func TestDeleteUserUnknownTarget(t *testing.T) {
+	appDB := newAppDB(t)
+	adminID := createUser(t, appDB, "owner", "admin")
+
+	err := auth.DeleteUser(appDB, adminID, 9999)
+	if !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("DeleteUser(unknown) error = %v, want sql.ErrNoRows", err)
+	}
+}
+
+// TestDeleteUserSerializedMutualDelete covers two admins deleting each other:
+// once one of them is gone, the survivor is the last administrator and the
+// second delete must be refused, so the deployment never loses every admin.
+func TestDeleteUserSerializedMutualDelete(t *testing.T) {
+	appDB := newAppDB(t)
+	admin1 := createUser(t, appDB, "admin1", "admin")
+	admin2 := createUser(t, appDB, "admin2", "admin")
+
+	if err := auth.DeleteUser(appDB, admin1, admin2); err != nil {
+		t.Fatalf("DeleteUser(admin2): %v", err)
+	}
+	if err := auth.DeleteUser(appDB, admin2, admin1); !errors.Is(err, auth.ErrDeleteLastAdmin) {
+		t.Fatalf("DeleteUser(last admin) error = %v, want ErrDeleteLastAdmin", err)
+	}
+	if n := adminCount(t, appDB); n != 1 {
+		t.Errorf("admin count = %d, want 1", n)
+	}
+	if !userRowExists(t, appDB, admin1) {
+		t.Error("the remaining administrator's row must still exist")
+	}
+}
+
+// TestDeleteUserConcurrentMutualDelete is the regression test for the
+// check-then-delete race: two administrators deleting each other at the same
+// time must not both succeed, because that would leave the deployment without
+// any administrator and with no way to recover through the API.
+func TestDeleteUserConcurrentMutualDelete(t *testing.T) {
+	appDB := newAppDB(t)
+	admin1 := createUser(t, appDB, "admin1", "admin")
+	admin2 := createUser(t, appDB, "admin2", "admin")
+
+	pairs := [][2]int64{{admin1, admin2}, {admin2, admin1}}
+	errs := make([]error, len(pairs))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, p := range pairs {
+		wg.Add(1)
+		go func(i int, actor, target int64) {
+			defer wg.Done()
+			<-start
+			errs[i] = auth.DeleteUser(appDB, actor, target)
+		}(i, p[0], p[1])
+	}
+	close(start)
+	wg.Wait()
+
+	succeeded := 0
+	for _, err := range errs {
+		if err == nil {
+			succeeded++
+		}
+	}
+	if succeeded > 1 {
+		t.Errorf("%d concurrent deletes succeeded, want at most 1", succeeded)
+	}
+	if n := adminCount(t, appDB); n < 1 {
+		t.Errorf("admin count = %d, want at least 1", n)
 	}
 }

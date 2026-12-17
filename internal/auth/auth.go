@@ -45,9 +45,9 @@ func CheckPassword(hash, pw string) bool {
 // It succeeds only while the users table is empty; otherwise it returns an
 // error rather than creating or overwriting an admin.
 func SetupAdmin(db *sql.DB, username, password string) (string, error) {
-	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
-		return "", fmt.Errorf("auth: count users: %w", err)
+	count, err := UsersCount(db)
+	if err != nil {
+		return "", err
 	}
 	if count > 0 {
 		return "", errors.New("auth: admin already exists")
@@ -101,6 +101,64 @@ func CreateUser(db *sql.DB, username, password, role string) error {
 		username, hash, role,
 	); err != nil {
 		return fmt.Errorf("auth: create user: %w", err)
+	}
+	return nil
+}
+
+// UsersCount returns the number of user rows. It is the single source of
+// truth for "does this deployment still need its first administrator?" —
+// SetupAdmin and the setup-status endpoint both ask this question.
+func UsersCount(db *sql.DB) (int, error) {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count users: %w", err)
+	}
+	return n, nil
+}
+
+// Errors returned by DeleteUser.
+var (
+	ErrDeleteSelf      = errors.New("auth: cannot delete your own account")
+	ErrDeleteLastAdmin = errors.New("auth: cannot delete the last administrator")
+)
+
+// DeleteUser removes the user with the given id. actorID is the id of the
+// administrator performing the deletion.
+//
+// It refuses to delete the actor's own account, and refuses to delete the
+// last administrator. Both rules are enforced by a single conditional DELETE
+// so they cannot be raced: SQLite holds the write lock for the duration of
+// the statement, so the COUNT subquery is evaluated against committed state
+// and two admins deleting each other cannot both succeed.
+//
+// It returns sql.ErrNoRows when the target does not exist.
+func DeleteUser(db *sql.DB, actorID, targetID int64) error {
+	if actorID == targetID {
+		return ErrDeleteSelf
+	}
+	res, err := db.Exec(`
+		DELETE FROM users
+		 WHERE id = ?
+		   AND (role <> 'admin' OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1)`,
+		targetID)
+	if err != nil {
+		return fmt.Errorf("delete user: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete user: %w", err)
+	}
+	if n == 0 {
+		// The row survived: either it does not exist, or deleting it would
+		// have removed the last administrator. Distinguish for the caller.
+		var exists int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM users WHERE id = ?`, targetID).Scan(&exists); err != nil {
+			return fmt.Errorf("delete user: %w", err)
+		}
+		if exists == 0 {
+			return sql.ErrNoRows
+		}
+		return ErrDeleteLastAdmin
 	}
 	return nil
 }

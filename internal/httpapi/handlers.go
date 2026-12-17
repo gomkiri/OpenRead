@@ -159,8 +159,8 @@ func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
 // administrator. It requires no login: the frontend asks it before showing
 // either the setup or the login page.
 func (s *server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
-	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+	count, err := auth.UsersCount(s.db)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "check setup status failed")
 		return
 	}
@@ -675,31 +675,20 @@ func (s *server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid user id")
 		return
 	}
-	if id == u.ID {
-		writeError(w, http.StatusBadRequest, "cannot delete your own account")
-		return
-	}
-	var admins int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin'`).Scan(&admins); err != nil {
-		writeError(w, http.StatusInternalServerError, "count admins failed")
-		return
-	}
-	var targetRole string
-	if err := s.db.QueryRow(`SELECT role FROM users WHERE id = ?`, id).Scan(&targetRole); err != nil {
-		writeError(w, http.StatusNotFound, "user not found")
-		return
-	}
-	if targetRole == "admin" && admins <= 1 {
-		writeError(w, http.StatusBadRequest, "cannot delete the last administrator")
-		return
-	}
-	res, err := s.db.Exec(`DELETE FROM users WHERE id = ?`, id)
+	// The rules (no self-delete, no deleting the last administrator) live in
+	// the auth package, where they are enforced atomically.
+	err = auth.DeleteUser(s.db, u.ID, id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "delete user failed")
-		return
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		writeError(w, http.StatusNotFound, "user not found")
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			writeError(w, http.StatusNotFound, "user not found")
+		case errors.Is(err, auth.ErrDeleteSelf):
+			writeError(w, http.StatusBadRequest, "cannot delete your own account")
+		case errors.Is(err, auth.ErrDeleteLastAdmin):
+			writeError(w, http.StatusBadRequest, "cannot delete the last administrator")
+		default:
+			writeError(w, http.StatusInternalServerError, "delete user failed")
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
