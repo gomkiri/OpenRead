@@ -75,6 +75,30 @@ type progressDTO struct {
 	Percent     float64 `json:"percent"`
 }
 
+// preferencesDTO is the preferences response shape. It is decoupled from the
+// service struct on purpose: a field added to preferences.Preferences must not
+// silently change the API response.
+type preferencesDTO struct {
+	FontSize   int     `json:"font_size"`
+	LineHeight float64 `json:"line_height"`
+	ParaGap    float64 `json:"para_gap"`
+	PageWidth  float64 `json:"page_width"`
+	Theme      string  `json:"theme"`
+	Level      string  `json:"level"`
+}
+
+// preferencesDTOOf converts a service preferences value into its DTO.
+func preferencesDTOOf(p preferences.Preferences) preferencesDTO {
+	return preferencesDTO{
+		FontSize:   p.FontSize,
+		LineHeight: p.LineHeight,
+		ParaGap:    p.ParaGap,
+		PageWidth:  p.PageWidth,
+		Theme:      p.Theme,
+		Level:      p.Level,
+	}
+}
+
 // --- helpers ---
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -399,7 +423,7 @@ func (s *server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "read preferences failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, preferencesDTOOf(p))
 }
 
 // handlePutPreferences applies a partial update: the current preferences are
@@ -450,7 +474,7 @@ func (s *server) handlePutPreferences(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save preferences failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, p)
+	writeJSON(w, http.StatusOK, preferencesDTOOf(p))
 }
 
 // --- dictionary / translate / explain ---

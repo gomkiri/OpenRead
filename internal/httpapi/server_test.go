@@ -247,21 +247,33 @@ func prefsServer(t *testing.T) string {
 }
 
 // readerClient creates a reader account through the admin API and returns a
-// client whose cookie jar carries that reader's session.
-func readerClient(t *testing.T, base string) *http.Client {
+// client whose cookie jar carries that reader's session. The admin setup is
+// attempted only once per server, so calling this twice with different
+// usernames yields two independent users.
+func readerClient(t *testing.T, base, username string) *http.Client {
 	t.Helper()
 	admin := newClient(t)
-	setupAdmin(t, admin, base)
-	resp, body := postJSON(t, admin, base+"/api/admin/users", map[string]string{
-		"username": "reader",
+	resp, body := postJSON(t, admin, base+"/api/auth/setup", map[string]string{"username": "admin", "password": "adminpw"})
+	switch resp.StatusCode {
+	case http.StatusOK:
+		// The setup response logged the admin client in.
+	case http.StatusConflict:
+		// An admin already exists; log in as it instead.
+		login(t, admin, base, "admin", "adminpw")
+	default:
+		t.Fatalf("setup status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = postJSON(t, admin, base+"/api/admin/users", map[string]string{
+		"username": username,
 		"password": "readerpw",
 		"role":     "reader",
 	})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("create reader status %d: %s", resp.StatusCode, body)
+		t.Fatalf("create reader %q status %d: %s", username, resp.StatusCode, body)
 	}
 	client := newClient(t)
-	login(t, client, base, "reader", "readerpw")
+	login(t, client, base, username, "readerpw")
 	return client
 }
 
@@ -277,7 +289,7 @@ func decodePrefs(t *testing.T, body string) prefsDTO {
 
 func TestPreferencesGetReturnsDefaultsForNewUser(t *testing.T) {
 	base := prefsServer(t)
-	client := readerClient(t, base)
+	client := readerClient(t, base, "reader")
 
 	resp, body := get(t, client, base+"/api/preferences")
 	if resp.StatusCode != http.StatusOK {
@@ -285,6 +297,24 @@ func TestPreferencesGetReturnsDefaultsForNewUser(t *testing.T) {
 	}
 	if strings.Contains(body, "updated_at") {
 		t.Errorf("preferences response must not expose updated_at: %s", body)
+	}
+	// The response shape is fixed: exactly these six fields, no more.
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		t.Fatalf("decode preferences body %q: %v", body, err)
+	}
+	want := map[string]bool{
+		"font_size": true, "line_height": true, "para_gap": true,
+		"page_width": true, "theme": true, "level": true,
+	}
+	for k := range fields {
+		if !want[k] {
+			t.Errorf("unexpected field %q in preferences response: %s", k, body)
+		}
+		delete(want, k)
+	}
+	for k := range want {
+		t.Errorf("missing field %q in preferences response: %s", k, body)
 	}
 	p := decodePrefs(t, body)
 	if p.FontSize != 17 {
@@ -300,7 +330,7 @@ func TestPreferencesGetReturnsDefaultsForNewUser(t *testing.T) {
 
 func TestPreferencesPutThenGet(t *testing.T) {
 	base := prefsServer(t)
-	client := readerClient(t, base)
+	client := readerClient(t, base, "reader")
 
 	resp, body := putJSON(t, client, base+"/api/preferences", map[string]any{
 		"font_size": 24,
@@ -332,7 +362,7 @@ func TestPreferencesPutThenGet(t *testing.T) {
 
 func TestPreferencesPutPartialOnlyChangesGivenFields(t *testing.T) {
 	base := prefsServer(t)
-	client := readerClient(t, base)
+	client := readerClient(t, base, "reader")
 
 	resp, body := putJSON(t, client, base+"/api/preferences", map[string]any{"font_size": 24})
 	if resp.StatusCode != http.StatusOK {
@@ -357,6 +387,86 @@ func TestPreferencesPutPartialOnlyChangesGivenFields(t *testing.T) {
 	}
 }
 
+func TestPreferencesPutEmptyBodyIsNoOp(t *testing.T) {
+	base := prefsServer(t)
+	client := readerClient(t, base, "reader")
+
+	resp, body := putJSON(t, client, base+"/api/preferences", map[string]any{"font_size": 24, "theme": "dark"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put preferences status %d: %s", resp.StatusCode, body)
+	}
+
+	// An empty patch must leave every stored value alone.
+	resp, body = putJSON(t, client, base+"/api/preferences", map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put empty patch status %d: %s", resp.StatusCode, body)
+	}
+	p := decodePrefs(t, body)
+	if p.FontSize != 24 || p.Theme != "dark" {
+		t.Errorf("empty patch changed the stored values: %+v", p)
+	}
+
+	resp, body = get(t, client, base+"/api/preferences")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get preferences status %d: %s", resp.StatusCode, body)
+	}
+	p = decodePrefs(t, body)
+	if p.FontSize != 24 || p.Theme != "dark" {
+		t.Errorf("empty patch changed the stored values: %+v", p)
+	}
+}
+
+func TestPreferencesPutExplicitZeroIsRejected(t *testing.T) {
+	base := prefsServer(t)
+	client := readerClient(t, base, "reader")
+
+	// An explicit zero is a value, not an absent field, so it must be
+	// validated and rejected rather than silently treated as "not given".
+	resp, body := putJSON(t, client, base+"/api/preferences", map[string]any{"font_size": 0})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("put font_size 0 status %d, want 400: %s", resp.StatusCode, body)
+	}
+
+	resp, body = get(t, client, base+"/api/preferences")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get preferences status %d: %s", resp.StatusCode, body)
+	}
+	p := decodePrefs(t, body)
+	if p.FontSize != 17 {
+		t.Errorf("font_size = %d, want 17 (the rejected zero must not be stored)", p.FontSize)
+	}
+}
+
+func TestPreferencesAreIsolatedPerUser(t *testing.T) {
+	base := prefsServer(t)
+	alice := readerClient(t, base, "alice")
+	bob := readerClient(t, base, "bob")
+
+	resp, body := putJSON(t, alice, base+"/api/preferences", map[string]any{"font_size": 24, "theme": "dark"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("alice put preferences status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = get(t, alice, base+"/api/preferences")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("alice get preferences status %d: %s", resp.StatusCode, body)
+	}
+	p := decodePrefs(t, body)
+	if p.FontSize != 24 || p.Theme != "dark" {
+		t.Errorf("alice preferences = %+v, want font_size 24 theme dark", p)
+	}
+
+	// Bob never touched his preferences, so he still sees the defaults.
+	resp, body = get(t, bob, base+"/api/preferences")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bob get preferences status %d: %s", resp.StatusCode, body)
+	}
+	p = decodePrefs(t, body)
+	if p.FontSize != 17 || p.Theme != "light" || p.Level != "cet4" {
+		t.Errorf("bob preferences = %+v, want the defaults", p)
+	}
+}
+
 func TestPreferencesRequiresLogin(t *testing.T) {
 	base := prefsServer(t)
 
@@ -373,7 +483,7 @@ func TestPreferencesRequiresLogin(t *testing.T) {
 
 func TestPreferencesPutRejectsInvalidValues(t *testing.T) {
 	base := prefsServer(t)
-	client := readerClient(t, base)
+	client := readerClient(t, base, "reader")
 
 	cases := []struct {
 		name string
