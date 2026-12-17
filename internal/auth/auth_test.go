@@ -1,11 +1,11 @@
 package auth_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -347,40 +347,57 @@ func TestDeleteUserSerializedMutualDelete(t *testing.T) {
 	}
 }
 
-// TestDeleteUserConcurrentMutualDelete is the regression test for the
-// check-then-delete race: two administrators deleting each other at the same
-// time must not both succeed, because that would leave the deployment without
-// any administrator and with no way to recover through the API.
-func TestDeleteUserConcurrentMutualDelete(t *testing.T) {
+// TestDeleteUserMutualDeleteIsSerialized proves that two administrators
+// cannot delete each other and leave the deployment without any administrator.
+//
+// The interleaving is controlled deterministically instead of by racing two
+// goroutines: one connection holds SQLite's write lock and deletes one
+// administrator, so the other delete is provably blocked; once the lock is
+// released, the blocked statement must re-evaluate the administrator count
+// against the committed state and refuse.
+func TestDeleteUserMutualDeleteIsSerialized(t *testing.T) {
 	appDB := newAppDB(t)
-	admin1 := createUser(t, appDB, "admin1", "admin")
-	admin2 := createUser(t, appDB, "admin2", "admin")
+	adminA := createUser(t, appDB, "admin1", "admin")
+	adminB := createUser(t, appDB, "admin2", "admin")
 
-	pairs := [][2]int64{{admin1, admin2}, {admin2, admin1}}
-	errs := make([]error, len(pairs))
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i, p := range pairs {
-		wg.Add(1)
-		go func(i int, actor, target int64) {
-			defer wg.Done()
-			<-start
-			errs[i] = auth.DeleteUser(appDB, actor, target)
-		}(i, p[0], p[1])
-	}
-	close(start)
-	wg.Wait()
+	ctx := context.Background()
 
-	succeeded := 0
-	for _, err := range errs {
-		if err == nil {
-			succeeded++
-		}
+	// Pin a dedicated connection and take SQLite's write lock.
+	held, err := appDB.Conn(ctx)
+	if err != nil {
+		t.Fatalf("pin connection: %v", err)
 	}
-	if succeeded > 1 {
-		t.Errorf("%d concurrent deletes succeeded, want at most 1", succeeded)
+	defer held.Close()
+	if _, err := held.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatalf("begin immediate: %v", err)
 	}
-	if n := adminCount(t, appDB); n < 1 {
-		t.Errorf("admin count = %d, want at least 1", n)
+	// A deletes B while holding the lock: two administrators exist, so it is
+	// allowed.
+	if _, err := held.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, adminB); err != nil {
+		t.Fatalf("delete admin2: %v", err)
+	}
+
+	// B's delete of A must block on the write lock.
+	done := make(chan error, 1)
+	go func() { done <- auth.DeleteUser(appDB, adminB, adminA) }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("B's delete did not block on the write lock (err=%v) — "+
+			"the test cannot control the interleaving", err)
+	case <-time.After(200 * time.Millisecond):
+		// Still blocked, as required.
+	}
+
+	// Release the lock; B unblocks and re-evaluates against committed state.
+	if _, err := held.ExecContext(ctx, `COMMIT`); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if err := <-done; !errors.Is(err, auth.ErrDeleteLastAdmin) {
+		t.Errorf("B's delete after A committed: err = %v, want ErrDeleteLastAdmin", err)
+	}
+	if n := adminCount(t, appDB); n != 1 {
+		t.Errorf("admins = %d, want 1 — the mutual delete went through", n)
 	}
 }

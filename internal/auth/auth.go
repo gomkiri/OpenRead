@@ -132,6 +132,9 @@ var (
 // and two admins deleting each other cannot both succeed.
 //
 // It returns sql.ErrNoRows when the target does not exist.
+//
+// The serialization guarantee is pinned by TestDeleteUserMutualDeleteIsSerialized
+// in auth_test.go.
 func DeleteUser(db *sql.DB, actorID, targetID int64) error {
 	if actorID == targetID {
 		return ErrDeleteSelf
