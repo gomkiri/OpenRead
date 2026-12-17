@@ -42,3 +42,13 @@ CREATE TABLE IF NOT EXISTS cache (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (kind, key)
 );
+CREATE TABLE IF NOT EXISTS preferences (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  font_size INTEGER NOT NULL DEFAULT 17,
+  line_height REAL NOT NULL DEFAULT 1.85,
+  para_gap REAL NOT NULL DEFAULT 1.0,
+  page_width REAL NOT NULL DEFAULT 42.0,
+  theme TEXT NOT NULL DEFAULT 'light',
+  level TEXT NOT NULL DEFAULT 'cet4',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

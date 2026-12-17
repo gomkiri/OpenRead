@@ -1,0 +1,87 @@
+// Package preferences stores per-user reading preferences: font size, line
+// height, paragraph gap, page width, colour theme and the selected
+// vocabulary level.
+package preferences
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+// Themes a reader can pick.
+const (
+	ThemeLight = "light"
+	ThemeSepia = "sepia"
+	ThemeDark  = "dark"
+)
+
+// Vocabulary level tags, easiest first. The frontend expands a selected
+// level into the set of all easier levels.
+const (
+	LevelGK    = "gk"
+	LevelCET4  = "cet4"
+	LevelCET6  = "cet6"
+	LevelKY    = "ky"
+	LevelTOEFL = "toefl"
+	LevelIELTS = "ielts"
+	LevelGRE   = "gre"
+)
+
+// Preferences is one account's reading preferences.
+type Preferences struct {
+	FontSize   int     `json:"font_size"`
+	LineHeight float64 `json:"line_height"`
+	ParaGap    float64 `json:"para_gap"`
+	PageWidth  float64 `json:"page_width"`
+	Theme      string  `json:"theme"`
+	Level      string  `json:"level"`
+}
+
+// Default returns the preferences a brand-new account starts with.
+func Default() Preferences {
+	return Preferences{
+		FontSize:   17,
+		LineHeight: 1.85,
+		ParaGap:    1.0,
+		PageWidth:  42.0,
+		Theme:      ThemeLight,
+		Level:      LevelCET4,
+	}
+}
+
+// Get returns userID's preferences. A user with no stored row gets the
+// defaults and a nil error.
+func Get(db *sql.DB, userID int64) (Preferences, error) {
+	var p Preferences
+	err := db.QueryRow(`
+        SELECT font_size, line_height, para_gap, page_width, theme, level
+        FROM preferences WHERE user_id = ?`, userID).
+		Scan(&p.FontSize, &p.LineHeight, &p.ParaGap, &p.PageWidth, &p.Theme, &p.Level)
+	if err == sql.ErrNoRows {
+		return Default(), nil
+	}
+	if err != nil {
+		return Default(), fmt.Errorf("get preferences: %w", err)
+	}
+	return p, nil
+}
+
+// Set writes userID's preferences, inserting on first use.
+func Set(db *sql.DB, userID int64, p Preferences) error {
+	_, err := db.Exec(`
+        INSERT INTO preferences(user_id, font_size, line_height, para_gap, page_width, theme, level)
+        VALUES(?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            font_size = excluded.font_size,
+            line_height = excluded.line_height,
+            para_gap = excluded.para_gap,
+            page_width = excluded.page_width,
+            theme = excluded.theme,
+            level = excluded.level,
+            updated_at = datetime('now')`,
+		userID, p.FontSize, p.LineHeight, p.ParaGap, p.PageWidth, p.Theme, p.Level)
+	if err != nil {
+		return fmt.Errorf("set preferences: %w", err)
+	}
+	return nil
+}
