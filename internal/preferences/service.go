@@ -83,6 +83,12 @@ func Get(db *sql.DB, userID int64) (Preferences, error) {
 	if err != nil {
 		return Default(), fmt.Errorf("get preferences: %w", err)
 	}
+	// A row written by an older build (or directly in the DB) may hold values
+	// outside the allowed sets. Degrade to the defaults rather than handing
+	// callers an invalid level or theme.
+	if err := Validate(p); err != nil {
+		return Default(), nil
+	}
 	return p, nil
 }
 

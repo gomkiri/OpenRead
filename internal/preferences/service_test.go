@@ -220,6 +220,30 @@ func TestSetAcceptsBoundaryValues(t *testing.T) {
 	}
 }
 
+func TestGetDegradesInvalidRowToDefaults(t *testing.T) {
+	conn := newAppDB(t)
+	uid := newUser(t, conn)
+	// Write an invalid row directly, bypassing Set's validation.
+	if _, err := conn.Exec(
+		`INSERT INTO preferences(user_id, font_size, line_height, para_gap, page_width, theme, level)
+		 VALUES(?, 999, 1.85, 1.0, 42.0, 'rainbow', 'banana')`, uid); err != nil {
+		t.Fatal(err)
+	}
+	got, err := preferences.Get(conn, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Literal values, not preferences.Default(), so the assertion is not
+	// tautological.
+	want := preferences.Preferences{
+		FontSize: 17, LineHeight: 1.85, ParaGap: 1.0,
+		PageWidth: 42.0, Theme: "light", Level: "cet4",
+	}
+	if got != want {
+		t.Fatalf("got %+v, want the defaults", got)
+	}
+}
+
 func TestValidateReportsSentinelErrors(t *testing.T) {
 	if err := preferences.Validate(preferences.Default()); err != nil {
 		t.Fatalf("Default() rejected by Validate: %v", err)
