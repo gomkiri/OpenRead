@@ -235,15 +235,23 @@ type prefsDTO struct {
 	Level      string  `json:"level"`
 }
 
-// prefsServer starts a test server with a fresh application database and
-// returns its base URL.
-func prefsServer(t *testing.T) string {
+// testServer starts a test server with a fresh application database and
+// returns its base URL together with the database handle.
+func testServer(t *testing.T) (string, *sql.DB) {
 	t.Helper()
 	appDB := newAppDB(t)
 	cfg := config.Config{DataDir: t.TempDir()}
 	srv := httptest.NewServer(httpapi.New(cfg, appDB))
 	t.Cleanup(srv.Close)
-	return srv.URL
+	return srv.URL, appDB
+}
+
+// prefsServer starts a test server with a fresh application database and
+// returns its base URL.
+func prefsServer(t *testing.T) string {
+	t.Helper()
+	base, _ := testServer(t)
+	return base
 }
 
 // readerClient creates a reader account through the admin API and returns a
@@ -658,5 +666,68 @@ func TestIntegrationTranslateNotConfiguredAndSettingsMasking(t *testing.T) {
 	if settings["volc_access_key"] != "" || settings["volc_secret_key"] != "" {
 		t.Errorf("unset keys must be masked as empty, got access=%q secret=%q",
 			settings["volc_access_key"], settings["volc_secret_key"])
+	}
+}
+
+// setupStatusDTO mirrors the setup-status JSON shape.
+type setupStatusDTO struct {
+	NeedsSetup bool `json:"needs_setup"`
+}
+
+func TestSetupStatusOnEmptyDatabase(t *testing.T) {
+	base, _ := testServer(t)
+
+	resp, body := get(t, newClient(t), base+"/api/auth/setup-status")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("setup status %d: %s", resp.StatusCode, body)
+	}
+	var got setupStatusDTO
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("decode setup status body %q: %v", body, err)
+	}
+	if !got.NeedsSetup {
+		t.Errorf("needs_setup = false, want true on an empty database: %s", body)
+	}
+
+	// The response carries that single boolean and nothing else.
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		t.Fatalf("decode setup status body %q: %v", body, err)
+	}
+	if len(fields) != 1 {
+		t.Errorf("setup status must expose exactly one field, got %v", fields)
+	}
+	if _, ok := fields["needs_setup"]; !ok {
+		t.Errorf("setup status response is missing needs_setup: %s", body)
+	}
+}
+
+func TestSetupStatusAfterAdminCreated(t *testing.T) {
+	base, _ := testServer(t)
+	client := newClient(t)
+	setupAdmin(t, client, base)
+
+	resp, body := get(t, client, base+"/api/auth/setup-status")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("setup status %d: %s", resp.StatusCode, body)
+	}
+	var got setupStatusDTO
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("decode setup status body %q: %v", body, err)
+	}
+	if got.NeedsSetup {
+		t.Errorf("needs_setup = true, want false once an administrator exists: %s", body)
+	}
+}
+
+func TestSetupStatusNeedsNoLogin(t *testing.T) {
+	base, _ := testServer(t)
+
+	// A client that never logged in: the endpoint must answer instead of
+	// demanding a session, because the frontend asks it before it knows
+	// whether a session exists.
+	resp, body := get(t, newClient(t), base+"/api/auth/setup-status")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unauthenticated setup status %d, want 200: %s", resp.StatusCode, body)
 	}
 }

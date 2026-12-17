@@ -40,6 +40,7 @@ func New(cfg config.Config, db *sql.DB) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("POST /api/auth/setup", s.handleSetup)
+	mux.HandleFunc("GET /api/auth/setup-status", s.handleSetupStatus)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/auth/me", s.handleMe)

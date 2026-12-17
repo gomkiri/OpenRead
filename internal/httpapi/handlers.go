@@ -150,6 +150,18 @@ func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// handleSetupStatus reports whether the deployment still needs its first
+// administrator. It requires no login: the frontend asks it before showing
+// either the setup or the login page.
+func (s *server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+		writeError(w, http.StatusInternalServerError, "check setup status failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"needs_setup": count == 0})
+}
+
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
