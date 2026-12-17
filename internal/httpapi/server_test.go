@@ -254,11 +254,10 @@ func prefsServer(t *testing.T) string {
 	return base
 }
 
-// readerClient creates a reader account through the admin API and returns a
-// client whose cookie jar carries that reader's session. The admin setup is
-// attempted only once per server, so calling this twice with different
-// usernames yields two independent users.
-func readerClient(t *testing.T, base, username string) *http.Client {
+// adminClient returns a client logged in as the administrator. The setup is
+// attempted only once per server: if an admin already exists the client logs
+// in as it instead.
+func adminClient(t *testing.T, base string) *http.Client {
 	t.Helper()
 	admin := newClient(t)
 	resp, body := postJSON(t, admin, base+"/api/auth/setup", map[string]string{"username": "admin", "password": "adminpw"})
@@ -271,18 +270,80 @@ func readerClient(t *testing.T, base, username string) *http.Client {
 	default:
 		t.Fatalf("setup status %d: %s", resp.StatusCode, body)
 	}
+	return admin
+}
 
-	resp, body = postJSON(t, admin, base+"/api/admin/users", map[string]string{
+// createUser creates a user with the given role through the admin API.
+func createUser(t *testing.T, admin *http.Client, base, username, password, role string) {
+	t.Helper()
+	resp, body := postJSON(t, admin, base+"/api/admin/users", map[string]string{
 		"username": username,
-		"password": "readerpw",
-		"role":     "reader",
+		"password": password,
+		"role":     role,
 	})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("create reader %q status %d: %s", username, resp.StatusCode, body)
+		t.Fatalf("create %s %q status %d: %s", role, username, resp.StatusCode, body)
 	}
+}
+
+// readerClient creates a reader account through the admin API and returns a
+// client whose cookie jar carries that reader's session. The admin setup is
+// attempted only once per server, so calling this twice with different
+// usernames yields two independent users.
+func readerClient(t *testing.T, base, username string) *http.Client {
+	t.Helper()
+	admin := adminClient(t, base)
+	createUser(t, admin, base, username, "readerpw", "reader")
 	client := newClient(t)
 	login(t, client, base, username, "readerpw")
 	return client
+}
+
+// currentUserID returns the id of the user the client is logged in as.
+func currentUserID(t *testing.T, client *http.Client, base string) int64 {
+	t.Helper()
+	resp, body := get(t, client, base+"/api/auth/me")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("me status %d: %s", resp.StatusCode, body)
+	}
+	var u struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(body), &u); err != nil {
+		t.Fatalf("decode me body %q: %v", body, err)
+	}
+	return u.ID
+}
+
+// userExists reports whether the admin users list still contains username.
+func userExists(t *testing.T, admin *http.Client, base, username string) bool {
+	t.Helper()
+	resp, body := get(t, admin, base+"/api/admin/users")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list users status %d: %s", resp.StatusCode, body)
+	}
+	var users []struct {
+		Username string `json:"username"`
+	}
+	if err := json.Unmarshal([]byte(body), &users); err != nil {
+		t.Fatalf("decode users body %q: %v", body, err)
+	}
+	for _, u := range users {
+		if u.Username == username {
+			return true
+		}
+	}
+	return false
+}
+
+// decodeSettings decodes an admin settings response body.
+func decodeSettings(t *testing.T, body string) map[string]string {
+	t.Helper()
+	var s map[string]string
+	if err := json.Unmarshal([]byte(body), &s); err != nil {
+		t.Fatalf("decode settings body %q: %v", body, err)
+	}
+	return s
 }
 
 // decodePrefs decodes a preferences response body.
@@ -729,5 +790,159 @@ func TestSetupStatusNeedsNoLogin(t *testing.T) {
 	resp, body := get(t, newClient(t), base+"/api/auth/setup-status")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("unauthenticated setup status %d, want 200: %s", resp.StatusCode, body)
+	}
+}
+
+func TestPutSettingsCanClearAKey(t *testing.T) {
+	base, _ := testServer(t)
+	admin := adminClient(t, base)
+
+	resp, body := putJSON(t, admin, base+"/api/admin/settings", map[string]string{
+		"deepseek_api_key": "sk-secret1234",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put settings status %d: %s", resp.StatusCode, body)
+	}
+
+	// An explicitly empty value clears the key.
+	resp, body = putJSON(t, admin, base+"/api/admin/settings", map[string]string{
+		"deepseek_api_key": "",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear settings status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = get(t, admin, base+"/api/admin/settings")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get settings status %d: %s", resp.StatusCode, body)
+	}
+	got := decodeSettings(t, body)
+	if got["deepseek_api_key"] != "" {
+		t.Errorf("deepseek_api_key = %q, want an empty value after clearing", got["deepseek_api_key"])
+	}
+}
+
+func TestPutSettingsOmittedKeyIsUnchanged(t *testing.T) {
+	base, _ := testServer(t)
+	admin := adminClient(t, base)
+
+	resp, body := putJSON(t, admin, base+"/api/admin/settings", map[string]string{
+		"deepseek_api_key": "sk-secret1234",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put settings status %d: %s", resp.StatusCode, body)
+	}
+
+	// A body that does not mention the key must leave it alone.
+	resp, body = putJSON(t, admin, base+"/api/admin/settings", map[string]string{
+		"volc_access_key": "ak-value",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put settings status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = get(t, admin, base+"/api/admin/settings")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get settings status %d: %s", resp.StatusCode, body)
+	}
+	got := decodeSettings(t, body)
+	if got["deepseek_api_key"] != "••••••••1234" {
+		t.Errorf("deepseek_api_key = %q, want the masked original value", got["deepseek_api_key"])
+	}
+	if got["volc_access_key"] != "••••••••alue" {
+		t.Errorf("volc_access_key = %q, want the masked new value", got["volc_access_key"])
+	}
+}
+
+func TestPutSettingsNullValueIsUnchanged(t *testing.T) {
+	base, _ := testServer(t)
+	admin := adminClient(t, base)
+
+	resp, body := putJSON(t, admin, base+"/api/admin/settings", map[string]string{
+		"deepseek_api_key": "sk-secret1234",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put settings status %d: %s", resp.StatusCode, body)
+	}
+
+	// An explicit null means "do not change", not "clear".
+	resp, body = putJSON(t, admin, base+"/api/admin/settings", map[string]any{
+		"deepseek_api_key": nil,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put null settings status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = get(t, admin, base+"/api/admin/settings")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get settings status %d: %s", resp.StatusCode, body)
+	}
+	got := decodeSettings(t, body)
+	if got["deepseek_api_key"] != "••••••••1234" {
+		t.Errorf("deepseek_api_key = %q, want the masked original value", got["deepseek_api_key"])
+	}
+}
+
+func TestDeleteUserCannotDeleteSelf(t *testing.T) {
+	base, _ := testServer(t)
+	admin := adminClient(t, base)
+	selfID := currentUserID(t, admin, base)
+
+	resp, body := do(t, admin, "DELETE", fmt.Sprintf("%s/api/admin/users/%d", base, selfID), nil, "")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("delete self status %d, want 400: %s", resp.StatusCode, body)
+	}
+
+	// The account must still be there and still work.
+	if !userExists(t, admin, base, "admin") {
+		t.Error("the admin account disappeared after the refused self-delete")
+	}
+	still := newClient(t)
+	login(t, still, base, "admin", "adminpw")
+}
+
+func TestDeleteUserCannotDeleteLastAdmin(t *testing.T) {
+	base, _ := testServer(t)
+	admin := adminClient(t, base)
+	reader := readerClient(t, base, "reader")
+	readerID := currentUserID(t, reader, base)
+
+	// A reader can be deleted: the guards only protect administrators.
+	resp, body := do(t, admin, "DELETE", fmt.Sprintf("%s/api/admin/users/%d", base, readerID), nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete reader status %d, want 200: %s", resp.StatusCode, body)
+	}
+	if userExists(t, admin, base, "reader") {
+		t.Error("the reader account is still listed after being deleted")
+	}
+
+	// The only administrator must not be deletable.
+	selfID := currentUserID(t, admin, base)
+	resp, body = do(t, admin, "DELETE", fmt.Sprintf("%s/api/admin/users/%d", base, selfID), nil, "")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("delete the last admin status %d, want 400: %s", resp.StatusCode, body)
+	}
+	if !userExists(t, admin, base, "admin") {
+		t.Error("the last administrator disappeared after the refused delete")
+	}
+	still := newClient(t)
+	login(t, still, base, "admin", "adminpw")
+}
+
+func TestDeleteUserCanDeleteAnotherAdminWhileOneRemains(t *testing.T) {
+	base, _ := testServer(t)
+	admin := adminClient(t, base)
+	createUser(t, admin, base, "admin2", "adminpw2", "admin")
+	admin2 := newClient(t)
+	login(t, admin2, base, "admin2", "adminpw2")
+	admin2ID := currentUserID(t, admin2, base)
+
+	// Two administrators exist, so removing one of them is allowed.
+	resp, body := do(t, admin, "DELETE", fmt.Sprintf("%s/api/admin/users/%d", base, admin2ID), nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete second admin status %d, want 200: %s", resp.StatusCode, body)
+	}
+	if userExists(t, admin, base, "admin2") {
+		t.Error("the second administrator is still listed after being deleted")
 	}
 }

@@ -578,17 +578,23 @@ func (s *server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireAdmin(w, r); !ok {
 		return
 	}
-	var req map[string]string
+	// Every value is a pointer so an absent key can be told apart from one
+	// explicitly set to the empty string: an empty value clears the setting,
+	// while an absent or null one leaves it alone.
+	var req map[string]*string
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	for _, k := range settingKeys {
-		if v := req[k]; v != "" {
-			if err := settings.Set(s.db, k, v); err != nil {
-				writeError(w, http.StatusInternalServerError, "save setting failed")
-				return
-			}
+		v, ok := req[k]
+		if !ok || v == nil {
+			// The key was not mentioned (or explicitly null): leave it alone.
+			continue
+		}
+		if err := settings.Set(s.db, k, *v); err != nil {
+			writeError(w, http.StatusInternalServerError, "save setting failed")
+			return
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -644,12 +650,31 @@ func (s *server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireAdmin(w, r); !ok {
+	u, ok := requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	id, err := pathID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	if id == u.ID {
+		writeError(w, http.StatusBadRequest, "cannot delete your own account")
+		return
+	}
+	var admins int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin'`).Scan(&admins); err != nil {
+		writeError(w, http.StatusInternalServerError, "count admins failed")
+		return
+	}
+	var targetRole string
+	if err := s.db.QueryRow(`SELECT role FROM users WHERE id = ?`, id).Scan(&targetRole); err != nil {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if targetRole == "admin" && admins <= 1 {
+		writeError(w, http.StatusBadRequest, "cannot delete the last administrator")
 		return
 	}
 	res, err := s.db.Exec(`DELETE FROM users WHERE id = ?`, id)
