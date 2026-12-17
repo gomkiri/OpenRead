@@ -126,10 +126,13 @@ var (
 // administrator performing the deletion.
 //
 // It refuses to delete the actor's own account, and refuses to delete the
-// last administrator. Both rules are enforced by a single conditional DELETE
-// so they cannot be raced: SQLite holds the write lock for the duration of
-// the statement, so the COUNT subquery is evaluated against committed state
-// and two admins deleting each other cannot both succeed.
+// last administrator.
+//
+// The self-delete rule is a pure comparison of the session id, so it cannot
+// be raced. The last-administrator rule is enforced by the single conditional
+// DELETE below, so it cannot be raced either: SQLite holds the write lock for
+// the duration of the statement, so the COUNT subquery is evaluated against
+// committed state and two admins deleting each other cannot both succeed.
 //
 // It returns sql.ErrNoRows when the target does not exist.
 //
