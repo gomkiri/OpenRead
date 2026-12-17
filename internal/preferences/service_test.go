@@ -134,14 +134,35 @@ func TestSetIsPerUser(t *testing.T) {
 
 func TestDefaultValuesAreExact(t *testing.T) {
 	// The defaults live in two places: the schema.sql DEFAULT clauses and
-	// preferences.Default(). This test pins the literal values so the two
-	// cannot drift apart.
+	// preferences.Default(). This test pins Default() against literals;
+	// TestSchemaDefaultsMatchGoDefaults pins the schema's clauses against the
+	// same literals, so neither can drift.
 	want := preferences.Preferences{
 		FontSize: 17, LineHeight: 1.85, ParaGap: 1.0,
 		PageWidth: 42.0, Theme: "light", Level: "cet4",
 	}
 	if got := preferences.Default(); got != want {
 		t.Fatalf("Default() = %+v, want %+v", got, want)
+	}
+}
+
+func TestSchemaDefaultsMatchGoDefaults(t *testing.T) {
+	conn := newAppDB(t)
+	uid := newUser(t, conn)
+	// Insert only user_id so the schema's DEFAULT clauses fill in the rest.
+	if _, err := conn.Exec(`INSERT INTO preferences(user_id) VALUES(?)`, uid); err != nil {
+		t.Fatal(err)
+	}
+	got, err := preferences.Get(conn, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := preferences.Preferences{
+		FontSize: 17, LineHeight: 1.85, ParaGap: 1.0,
+		PageWidth: 42.0, Theme: "light", Level: "cet4",
+	}
+	if got != want {
+		t.Fatalf("schema defaults = %+v, want %+v", got, want)
 	}
 }
 
