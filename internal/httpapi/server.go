@@ -53,6 +53,9 @@ func New(cfg config.Config, db *sql.DB) http.Handler {
 	mux.HandleFunc("GET /api/books/{id}/progress", s.handleGetProgress)
 	mux.HandleFunc("PUT /api/books/{id}/progress", s.handlePutProgress)
 
+	mux.HandleFunc("GET /api/preferences", s.handleGetPreferences)
+	mux.HandleFunc("PUT /api/preferences", s.handlePutPreferences)
+
 	mux.HandleFunc("GET /api/lookup", s.handleLookup)
 	mux.HandleFunc("POST /api/translate", s.handleTranslate)
 	mux.HandleFunc("POST /api/explain", s.handleExplain)

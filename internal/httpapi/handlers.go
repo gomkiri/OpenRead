@@ -14,6 +14,7 @@ import (
 	"openread/internal/auth"
 	"openread/internal/books"
 	"openread/internal/ecdict"
+	"openread/internal/preferences"
 	"openread/internal/progress"
 	"openread/internal/settings"
 	"openread/internal/translate"
@@ -370,6 +371,86 @@ func (s *server) handlePutProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, progressDTO{ChapterIdx: p.ChapterIdx, SentenceIdx: p.SentenceIdx, Percent: p.Percent})
+}
+
+// --- preferences ---
+
+// preferencesPatch is the PUT body. Every field is a pointer so an absent
+// field can be told apart from one explicitly set to its zero value: only the
+// fields present in the request are overwritten.
+type preferencesPatch struct {
+	FontSize   *int     `json:"font_size"`
+	LineHeight *float64 `json:"line_height"`
+	ParaGap    *float64 `json:"para_gap"`
+	PageWidth  *float64 `json:"page_width"`
+	Theme      *string  `json:"theme"`
+	Level      *string  `json:"level"`
+}
+
+// handleGetPreferences returns the caller's preferences. A user without a
+// stored row gets the defaults.
+func (s *server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	p, err := preferences.Get(s.db, u.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read preferences failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// handlePutPreferences applies a partial update: the current preferences are
+// read first, the fields present in the body overwrite them, and the result is
+// stored.
+func (s *server) handlePutPreferences(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	var patch preferencesPatch
+	if err := decodeJSON(w, r, &patch); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	p, err := preferences.Get(s.db, u.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read preferences failed")
+		return
+	}
+	if patch.FontSize != nil {
+		p.FontSize = *patch.FontSize
+	}
+	if patch.LineHeight != nil {
+		p.LineHeight = *patch.LineHeight
+	}
+	if patch.ParaGap != nil {
+		p.ParaGap = *patch.ParaGap
+	}
+	if patch.PageWidth != nil {
+		p.PageWidth = *patch.PageWidth
+	}
+	if patch.Theme != nil {
+		p.Theme = *patch.Theme
+	}
+	if patch.Level != nil {
+		p.Level = *patch.Level
+	}
+	if err := preferences.Set(s.db, u.ID, p); err != nil {
+		// The service validates the allowed sets and ranges. A rejected value
+		// must not poison the stored row, so report it as a bad request.
+		if errors.Is(err, preferences.ErrInvalidTheme) ||
+			errors.Is(err, preferences.ErrInvalidLevel) ||
+			errors.Is(err, preferences.ErrInvalidRange) {
+			writeError(w, http.StatusBadRequest, "invalid preference value")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "save preferences failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
 }
 
 // --- dictionary / translate / explain ---

@@ -225,6 +225,184 @@ func login(t *testing.T, client *http.Client, base, username, password string) {
 	}
 }
 
+// prefsDTO mirrors the preferences JSON shape returned by the API.
+type prefsDTO struct {
+	FontSize   int     `json:"font_size"`
+	LineHeight float64 `json:"line_height"`
+	ParaGap    float64 `json:"para_gap"`
+	PageWidth  float64 `json:"page_width"`
+	Theme      string  `json:"theme"`
+	Level      string  `json:"level"`
+}
+
+// prefsServer starts a test server with a fresh application database and
+// returns its base URL.
+func prefsServer(t *testing.T) string {
+	t.Helper()
+	appDB := newAppDB(t)
+	cfg := config.Config{DataDir: t.TempDir()}
+	srv := httptest.NewServer(httpapi.New(cfg, appDB))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// readerClient creates a reader account through the admin API and returns a
+// client whose cookie jar carries that reader's session.
+func readerClient(t *testing.T, base string) *http.Client {
+	t.Helper()
+	admin := newClient(t)
+	setupAdmin(t, admin, base)
+	resp, body := postJSON(t, admin, base+"/api/admin/users", map[string]string{
+		"username": "reader",
+		"password": "readerpw",
+		"role":     "reader",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create reader status %d: %s", resp.StatusCode, body)
+	}
+	client := newClient(t)
+	login(t, client, base, "reader", "readerpw")
+	return client
+}
+
+// decodePrefs decodes a preferences response body.
+func decodePrefs(t *testing.T, body string) prefsDTO {
+	t.Helper()
+	var p prefsDTO
+	if err := json.Unmarshal([]byte(body), &p); err != nil {
+		t.Fatalf("decode preferences body %q: %v", body, err)
+	}
+	return p
+}
+
+func TestPreferencesGetReturnsDefaultsForNewUser(t *testing.T) {
+	base := prefsServer(t)
+	client := readerClient(t, base)
+
+	resp, body := get(t, client, base+"/api/preferences")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get preferences status %d: %s", resp.StatusCode, body)
+	}
+	if strings.Contains(body, "updated_at") {
+		t.Errorf("preferences response must not expose updated_at: %s", body)
+	}
+	p := decodePrefs(t, body)
+	if p.FontSize != 17 {
+		t.Errorf("font_size = %d, want 17", p.FontSize)
+	}
+	if p.Theme != "light" {
+		t.Errorf("theme = %q, want %q", p.Theme, "light")
+	}
+	if p.Level != "cet4" {
+		t.Errorf("level = %q, want %q", p.Level, "cet4")
+	}
+}
+
+func TestPreferencesPutThenGet(t *testing.T) {
+	base := prefsServer(t)
+	client := readerClient(t, base)
+
+	resp, body := putJSON(t, client, base+"/api/preferences", map[string]any{
+		"font_size": 24,
+		"theme":     "dark",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put preferences status %d: %s", resp.StatusCode, body)
+	}
+	p := decodePrefs(t, body)
+	if p.FontSize != 24 {
+		t.Errorf("put font_size = %d, want 24", p.FontSize)
+	}
+	if p.Theme != "dark" {
+		t.Errorf("put theme = %q, want %q", p.Theme, "dark")
+	}
+
+	resp, body = get(t, client, base+"/api/preferences")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get preferences status %d: %s", resp.StatusCode, body)
+	}
+	p = decodePrefs(t, body)
+	if p.FontSize != 24 {
+		t.Errorf("get font_size = %d, want 24", p.FontSize)
+	}
+	if p.Theme != "dark" {
+		t.Errorf("get theme = %q, want %q", p.Theme, "dark")
+	}
+}
+
+func TestPreferencesPutPartialOnlyChangesGivenFields(t *testing.T) {
+	base := prefsServer(t)
+	client := readerClient(t, base)
+
+	resp, body := putJSON(t, client, base+"/api/preferences", map[string]any{"font_size": 24})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put font_size status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = putJSON(t, client, base+"/api/preferences", map[string]any{"theme": "sepia"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put theme status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = get(t, client, base+"/api/preferences")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get preferences status %d: %s", resp.StatusCode, body)
+	}
+	p := decodePrefs(t, body)
+	if p.FontSize != 24 {
+		t.Errorf("font_size = %d, want 24 (unchanged by the theme-only update)", p.FontSize)
+	}
+	if p.Theme != "sepia" {
+		t.Errorf("theme = %q, want %q", p.Theme, "sepia")
+	}
+}
+
+func TestPreferencesRequiresLogin(t *testing.T) {
+	base := prefsServer(t)
+
+	resp, body := get(t, newClient(t), base+"/api/preferences")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated get preferences status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = putJSON(t, newClient(t), base+"/api/preferences", map[string]any{"theme": "dark"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated put preferences status %d: %s", resp.StatusCode, body)
+	}
+}
+
+func TestPreferencesPutRejectsInvalidValues(t *testing.T) {
+	base := prefsServer(t)
+	client := readerClient(t, base)
+
+	cases := []struct {
+		name string
+		body map[string]any
+	}{
+		{"invalid level", map[string]any{"level": "banana"}},
+		{"invalid theme", map[string]any{"theme": "rainbow"}},
+		{"font size out of range", map[string]any{"font_size": 999}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, body := putJSON(t, client, base+"/api/preferences", tc.body)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("put %v status %d, want 400: %s", tc.body, resp.StatusCode, body)
+			}
+
+			// The rejected value must not have poisoned the stored row.
+			resp, body = get(t, client, base+"/api/preferences")
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("get preferences status %d: %s", resp.StatusCode, body)
+			}
+			p := decodePrefs(t, body)
+			if p.FontSize != 17 || p.Theme != "light" || p.Level != "cet4" {
+				t.Errorf("preferences changed after rejected update: %+v", p)
+			}
+		})
+	}
+}
+
 func TestIntegrationSetupLoginImportRead(t *testing.T) {
 	appDB := importedAppDB(t)
 	cfg := config.Config{DataDir: t.TempDir()}
