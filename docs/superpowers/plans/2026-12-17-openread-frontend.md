@@ -140,10 +140,26 @@ web/
   // Get 返回 userID 的偏好；该用户还没有记录时返回 Default()，且 err 为 nil。
   func Get(db *sql.DB, userID int64) (Preferences, error)
 
-  // Set 写入 userID 的偏好（upsert）。
+  // Set 写入 userID 的偏好（upsert）。值不合法时返回 ErrInvalidTheme /
+  // ErrInvalidLevel / ErrInvalidRange，且**不写入任何数据**。
   func Set(db *sql.DB, userID int64, p Preferences) error
+
+  // Validate 报告 p 的值是否都在允许范围内。
+  func Validate(p Preferences) error
+
+  // Set 校验失败时返回的哨兵错误。
+  var (
+      ErrInvalidTheme = errors.New("invalid theme")
+      ErrInvalidLevel = errors.New("invalid level")
+      ErrInvalidRange = errors.New("invalid preference value out of range")
+  )
   ```
   `Theme` 取值 `light` / `sepia` / `dark`；`Level` 取值 `gk` / `cet4` / `cet6` / `ky` / `toefl` / `ielts` / `gre`。
+
+  **数值范围（规格 §3.4）**：`FontSize ∈ [14,28]`、`LineHeight ∈ [1.5,2.2]`、`ParaGap ∈ [0.5,1.5]`、`PageWidth ∈ [32,52]`。
+
+  **为什么校验放在 service 而不是 HTTP 层**：允许值集合已经作为常量定义在本包里（`ThemeLight`…、`LevelGK`…），HTTP 层再声明一份就成了第二真相源；而且 `internal/progress.Clamp` 就是把领域裁剪放在 service 里的先例。本包未来还可能有 CLI 等其他调用方，service 级校验对所有调用方都生效。
+  **为什么不用 SQLite CHECK 约束**：`db.Open` 重跑 `schema.sql` 时全是 `CREATE TABLE IF NOT EXISTS`，已存在的库**永远不会被 ALTER**，CHECK 约束只对新建的库生效。Go 级校验是唯一覆盖所有库的方式。
 
 - [ ] **Step 1: 写失败的测试**
 
@@ -200,23 +216,117 @@ func TestSetOverwritesPreviousRow(t *testing.T) {
 }
 
 func TestSetIsPerUser(t *testing.T) {
-    db := newTestDB(t)
-    uidA := newUser(t, db)
-    uidB := newUser(t, db)
+    conn := newAppDB(t)
+    uidA := newUser(t, conn)
+    uidB := newUser(t, conn)
     a := preferences.Default()
     a.FontSize = 20
-    if err := preferences.Set(db, uidA, a); err != nil {
+    if err := preferences.Set(conn, uidA, a); err != nil {
         t.Fatal(err)
     }
     b := preferences.Default()
     b.FontSize = 14
-    if err := preferences.Set(db, uidB, b); err != nil {
+    if err := preferences.Set(conn, uidB, b); err != nil {
         t.Fatal(err)
     }
-    got1, _ := preferences.Get(db, uidA)
-    got2, _ := preferences.Get(db, uidB)
+    got1, err := preferences.Get(conn, uidA)
+    if err != nil {
+        t.Fatal(err)
+    }
+    got2, err := preferences.Get(conn, uidB)
+    if err != nil {
+        t.Fatal(err)
+    }
     if got1.FontSize != 20 || got2.FontSize != 14 {
         t.Fatalf("users leaked prefs: %d %d", got1.FontSize, got2.FontSize)
+    }
+}
+
+func TestDefaultValuesAreExact(t *testing.T) {
+    // The defaults live in two places: the schema.sql DEFAULT clauses and
+    // preferences.Default(). This test pins the literal values so the two
+    // cannot drift apart.
+    want := preferences.Preferences{
+        FontSize: 17, LineHeight: 1.85, ParaGap: 1.0,
+        PageWidth: 42.0, Theme: "light", Level: "cet4",
+    }
+    if got := preferences.Default(); got != want {
+        t.Fatalf("Default() = %+v, want %+v", got, want)
+    }
+}
+
+func TestSetRejectsInvalidTheme(t *testing.T) {
+    conn := newAppDB(t)
+    uid := newUser(t, conn)
+    p := preferences.Default()
+    p.Theme = "rainbow"
+    err := preferences.Set(conn, uid, p)
+    if !errors.Is(err, preferences.ErrInvalidTheme) {
+        t.Fatalf("err = %v, want ErrInvalidTheme", err)
+    }
+    // The rejected value must not have been stored.
+    got, err := preferences.Get(conn, uid)
+    if err != nil {
+        t.Fatal(err)
+    }
+    if got.Theme != "light" {
+        t.Fatalf("theme = %q, want the default light", got.Theme)
+    }
+}
+
+func TestSetRejectsInvalidLevel(t *testing.T) {
+    conn := newAppDB(t)
+    uid := newUser(t, conn)
+    p := preferences.Default()
+    p.Level = "banana"
+    err := preferences.Set(conn, uid, p)
+    if !errors.Is(err, preferences.ErrInvalidLevel) {
+        t.Fatalf("err = %v, want ErrInvalidLevel", err)
+    }
+}
+
+func TestSetRejectsOutOfRangeValues(t *testing.T) {
+    conn := newAppDB(t)
+    uid := newUser(t, conn)
+    cases := []struct {
+        name string
+        mod  func(*preferences.Preferences)
+    }{
+        {"font size too small", func(p *preferences.Preferences) { p.FontSize = 13 }},
+        {"font size too large", func(p *preferences.Preferences) { p.FontSize = 29 }},
+        {"line height too small", func(p *preferences.Preferences) { p.LineHeight = 1.4 }},
+        {"line height too large", func(p *preferences.Preferences) { p.LineHeight = 2.3 }},
+        {"para gap too small", func(p *preferences.Preferences) { p.ParaGap = 0.4 }},
+        {"para gap too large", func(p *preferences.Preferences) { p.ParaGap = 1.6 }},
+        {"page width too small", func(p *preferences.Preferences) { p.PageWidth = 31 }},
+        {"page width too large", func(p *preferences.Preferences) { p.PageWidth = 53 }},
+    }
+    for _, c := range cases {
+        p := preferences.Default()
+        c.mod(&p)
+        err := preferences.Set(conn, uid, p)
+        if !errors.Is(err, preferences.ErrInvalidRange) {
+            t.Errorf("%s: err = %v, want ErrInvalidRange", c.name, err)
+        }
+    }
+}
+
+func TestSetAcceptsBoundaryValues(t *testing.T) {
+    conn := newAppDB(t)
+    uid := newUser(t, conn)
+    p := preferences.Preferences{
+        FontSize: 14, LineHeight: 1.5, ParaGap: 0.5,
+        PageWidth: 32, Theme: "dark", Level: "gre",
+    }
+    if err := preferences.Set(conn, uid, p); err != nil {
+        t.Fatalf("boundary values rejected: %v", err)
+    }
+    got, err := preferences.Get(conn, uid)
+    if err != nil {
+        t.Fatal(err)
+    }
+    if got != p {
+        t.Fatalf("got %+v, want %+v", got, p)
     }
 }
 ```
@@ -224,8 +334,11 @@ func TestSetIsPerUser(t *testing.T) {
 两个测试 helper 定义在**同一个文件**里（Go 跨包共享测试 helper 很麻烦，每个包自己写一份，与现有 `internal/settings/service_test.go` 的做法一致）：
 
 ```go
-// newTestDB opens a fresh application database in a temp dir.
-func newTestDB(t *testing.T) *sql.DB {
+// userSeq makes each generated username unique within a test binary.
+var userSeq atomic.Int64
+
+// newAppDB opens a fresh application database in a temp dir.
+func newAppDB(t *testing.T) *sql.DB {
     t.Helper()
     path := filepath.Join(t.TempDir(), "test.db")
     conn, err := db.Open(path)
@@ -241,8 +354,8 @@ func newTestDB(t *testing.T) *sql.DB {
 // enforced, so a preferences row can only reference a real user.
 func newUser(t *testing.T, conn *sql.DB) int64 {
     t.Helper()
-    res, err := conn.Exec(`INSERT INTO users(username, password_hash, role) VALUES(?, 'x', 'reader')`,
-        fmt.Sprintf("u%d", time.Now().UnixNano()))
+    name := fmt.Sprintf("u%d", userSeq.Add(1))
+    res, err := conn.Exec(`INSERT INTO users(username, password_hash, role) VALUES(?, 'x', 'reader')`, name)
     if err != nil {
         t.Fatal(err)
     }
@@ -254,7 +367,9 @@ func newUser(t *testing.T, conn *sql.DB) int64 {
 }
 ```
 
-需要 `import "openread/internal/db"`（以及 `fmt`、`time`、`database/sql`、`path/filepath`）。
+**注意本地变量名**：不要用 `db` 作为局部变量名——它会遮蔽 import 的 `openread/internal/db` 包。仓库里的约定是 `conn` / `newAppDB`（见 `internal/settings`、`internal/progress`）。
+
+需要 `import "openread/internal/db"`（以及 `errors`、`fmt`、`sync/atomic`、`database/sql`、`path/filepath`）。
 
 - [ ] **Step 2: 运行测试确认失败**
 
@@ -355,8 +470,12 @@ func Get(db *sql.DB, userID int64) (Preferences, error) {
     return p, nil
 }
 
-// Set writes userID's preferences, inserting on first use.
+// Set writes userID's preferences, inserting on first use. Values outside the
+// allowed sets are rejected and nothing is written.
 func Set(db *sql.DB, userID int64, p Preferences) error {
+    if err := Validate(p); err != nil {
+        return err
+    }
     _, err := db.Exec(`
         INSERT INTO preferences(user_id, font_size, line_height, para_gap, page_width, theme, level)
         VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -374,17 +493,79 @@ func Set(db *sql.DB, userID int64, p Preferences) error {
     }
     return nil
 }
+
+// Allowed value ranges for the numeric preferences.
+const (
+    MinFontSize   = 14
+    MaxFontSize   = 28
+    MinLineHeight = 1.5
+    MaxLineHeight = 2.2
+    MinParaGap    = 0.5
+    MaxParaGap    = 1.5
+    MinPageWidth  = 32
+    MaxPageWidth  = 52
+)
+
+// Validate reports whether p's values are within the allowed sets. It returns
+// ErrInvalidTheme, ErrInvalidLevel or ErrInvalidRange.
+func Validate(p Preferences) error {
+    switch p.Theme {
+    case ThemeLight, ThemeSepia, ThemeDark:
+    default:
+        return fmt.Errorf("%w: %q", ErrInvalidTheme, p.Theme)
+    }
+    switch p.Level {
+    case LevelGK, LevelCET4, LevelCET6, LevelKY, LevelTOEFL, LevelIELTS, LevelGRE:
+    default:
+        return fmt.Errorf("%w: %q", ErrInvalidLevel, p.Level)
+    }
+    if p.FontSize < MinFontSize || p.FontSize > MaxFontSize {
+        return fmt.Errorf("%w: font_size %d", ErrInvalidRange, p.FontSize)
+    }
+    if p.LineHeight < MinLineHeight || p.LineHeight > MaxLineHeight {
+        return fmt.Errorf("%w: line_height %v", ErrInvalidRange, p.LineHeight)
+    }
+    if p.ParaGap < MinParaGap || p.ParaGap > MaxParaGap {
+        return fmt.Errorf("%w: para_gap %v", ErrInvalidRange, p.ParaGap)
+    }
+    if p.PageWidth < MinPageWidth || p.PageWidth > MaxPageWidth {
+        return fmt.Errorf("%w: page_width %v", ErrInvalidRange, p.PageWidth)
+    }
+    return nil
+}
+```
+
+在文件顶部加 `import "errors"` 和哨兵错误：
+
+```go
+// Sentinel errors returned when a preference value is outside its allowed set.
+var (
+    ErrInvalidTheme = errors.New("invalid theme")
+    ErrInvalidLevel = errors.New("invalid level")
+    ErrInvalidRange = errors.New("invalid preference value out of range")
+)
 ```
 
 - [ ] **Step 5: 运行测试确认通过**
 
 Run: `GOPROXY=https://goproxy.cn go test ./internal/preferences/ ./internal/db/`
-Expected: PASS（preferences 4 个测试 + db 测试全绿）。
+Expected: PASS（preferences 全部测试 + db 测试全绿）。
 
-- [ ] **Step 6: 提交**
+- [ ] **Step 6: 把新表加进 db 的表清单测试**
+
+`internal/db/db_test.go` 的 `wantTables` 列表是 schema 自己的契约（"schema.sql 创建的每一张表"），新表必须加进去：
+
+```go
+	wantTables := []string{
+		"users", "sessions", "settings", "words", "lemma_index",
+		"books", "chapters", "progress", "cache", "preferences",
+	}
+```
+
+- [ ] **Step 7: 提交**
 
 ```bash
-git add internal/db/schema.sql internal/preferences/
+git add internal/db/schema.sql internal/db/db_test.go internal/preferences/
 git commit -m "feat: per-user preferences store
 
 Co-Authored-By: Claude Code <noreply@anthropic.com>"
@@ -430,6 +611,13 @@ func TestPreferencesPutPartialOnlyChangesGivenFields(t *testing.T) {
 
 func TestPreferencesRequiresLogin(t *testing.T) {
     // 不带 cookie GET /api/preferences → 401
+}
+
+func TestPreferencesPutRejectsInvalidValues(t *testing.T) {
+    // PUT {"level":"banana"} → 400
+    // PUT {"theme":"rainbow"} → 400
+    // PUT {"font_size":999} → 400
+    // 每个用例之后 GET，确认旧值没被改坏（仍是默认值）
 }
 ```
 
@@ -505,12 +693,22 @@ func (s *server) handlePutPreferences(w http.ResponseWriter, r *http.Request) {
         p.Level = *patch.Level
     }
     if err := preferences.Set(s.db, u.ID, p); err != nil {
+        // The service validates the allowed sets and ranges. A rejected value
+        // must not poison the stored row, so report it as a bad request.
+        if errors.Is(err, preferences.ErrInvalidTheme) ||
+            errors.Is(err, preferences.ErrInvalidLevel) ||
+            errors.Is(err, preferences.ErrInvalidRange) {
+            writeError(w, http.StatusBadRequest, "invalid preference value")
+            return
+        }
         writeError(w, http.StatusInternalServerError, "save preferences failed")
         return
     }
     writeJSON(w, http.StatusOK, p)
 }
 ```
+
+**校验放在 service 层**（Task 1 的 `preferences.Set` 内部调 `preferences.Validate`），所以这里只需把三个哨兵错误映射成 400：
 
 在 `internal/httpapi/server.go` 的路由表里，`mux.HandleFunc("GET /api/preferences", s.handleGetPreferences)` 和 `mux.HandleFunc("PUT /api/preferences", s.handlePutPreferences)` 加在 `mux.HandleFunc("GET /api/lookup", ...)` 之前。
 
