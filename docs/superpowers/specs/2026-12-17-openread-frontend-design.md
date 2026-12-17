@@ -297,7 +297,7 @@ percent = (前面章节的累计句数 + 当前章内已读句数) / 全书总�
 
 书架页要显示**每本书**的进度，但 `GET /api/books` 现在**不返回进度**。
 
-**后端改法（§6.5）**：给 `GET /api/books` 的返回项加上当前用户的 `chapter_idx` / `sentence_idx` / `percent`，一次查询搞定，避免每本书再发一次请求（N+1）。
+**后端改法（§6.5）**：给 `GET /api/books` 的返回项加上当前用户的 `chapter_idx` / `sentence_idx` / `percent`，这样前端只需**一次** `GET /api/books` 就能渲染整个书架的进度条，不必为每本书再发一次进度请求（N+1）。
 
 前端因此只需**一次** `GET /api/books` 就能渲染整个书架的进度条。
 
@@ -352,9 +352,10 @@ CREATE TABLE IF NOT EXISTS preferences (
 ```
 
 - **无需登录**即可访问（前端要在登录前问它）。
-- 语义必须与 `auth.SetupAdmin` 的实际行为一致：`SetupAdmin` 只在 **`users` 表完全为空**时才能成功（`internal/auth/auth.go:49` 数的是所有用户，不是管理员数）。所以 `needs_setup` 的定义是 **"一个用户都没有"**，不是"没有管理员"。
-  - 现实中"有读者但没管理员"的状态不可达——管理员删自己/删最后一个管理员会被 §6.4 拦住。
+- 语义必须与 `auth.SetupAdmin` 的实际行为一致：`SetupAdmin` 只在 **`users` 表完全为空**时才能成功（`internal/auth/auth.go` 数的是所有用户，不是管理员数）。所以 `needs_setup` 的定义是 **"一个用户都没有"**，不是"没有管理员"。
+  - 现实中"有读者但没管理员"的状态不可达：管理员删自己会被 §6.4 拦住，而删共同管理员后至少还剩一个（§6.4 的原子删除保证并发下也不会归零）。
 - 只返回一个布尔值，不能泄露任何账号信息。
+- **这条规则只写一处**：`auth.UsersCount(db)` 是唯一实现，`SetupAdmin` 与 `handleSetupStatus` 都调它。两处各写一份 `SELECT COUNT(*) FROM users` 的话，改一处就可能让两者悄悄不一致——而那正是锁死部署的机制。
 
 ### 6.3 `PUT /api/admin/settings` 支持清空（修改）
 
@@ -368,15 +369,33 @@ CREATE TABLE IF NOT EXISTS preferences (
 
 `DELETE /api/admin/users/{id}` 现在能删掉自己、能删掉最后一个管理员，会把服务器锁死。
 
-改法：加两个检查，返回 400：
-- 不能删除自己。
-- 不能删除最后一个管理员（`SELECT COUNT(*) FROM users WHERE role='admin'` 为 1 时禁止）。
+**改法**：把规则收进 `auth.DeleteUser(db, actorID, targetID) error`（领域规则归 service 包），并用**一条原子 SQL** 同时完成检查和删除：
+
+```sql
+DELETE FROM users
+ WHERE id = ?
+   AND (role <> 'admin' OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1)
+```
+
+- 删自己 → `auth.ErrDeleteSelf` → 400
+- 删最后一个管理员 → `auth.ErrDeleteLastAdmin` → 400
+- 目标不存在 → `sql.ErrNoRows` → 404
+
+**为什么必须是一条语句**：先查计数、再查角色、再删除是三个独立语句，**并发下会被交错**——两个管理员互删可以双双通过检查，最终 `admins = 0`。那种状态下 `users` 表非空（还有读者）→ `needs_setup` 为 false → 但 `POST /api/auth/setup` 返回 409 → **部署永久失去所有管理功能，且 API 无法恢复**。SQLite 在语句执行期间持有写锁，单条语句的 COUNT 子查询读到的是已提交状态，因此交错不可能发生。
+
+**这条规则的可达性**：通过 HTTP，"最后一个管理员"分支实际上不可达——执行者永远是管理员，只能删**别人**，所以检查时至少有两个管理员。真正防住锁死的是"不能删自己"。但原子写法仍然必要，因为它让规格的承诺成为代码的事实，而不是依赖自我删除守卫的巧合；而且一旦将来出现非管理员也能删账号的路径（例如 CLI），规则已经就位。
+
+**回归测试必须是确定性的**：并发交错无法靠"跑 20 轮碰运气"来测——那种测试在旧的有 bug 的代码上也会通过。正确做法是**用一个连接 `BEGIN IMMEDIATE` 占住写锁**，让另一个连接的 DELETE 确实阻塞（用 200ms 的 select 证明它还卡着），再 COMMIT 放锁，断言那条语句醒来后返回 `ErrDeleteLastAdmin` 且管理员剩 1 个。
 
 ### 6.5 `GET /api/books` 返回当前用户的进度（修改）
 
 现在书库列表不含进度，前端要为每本书各发一次 `GET /api/books/{id}/progress`（N+1）。
 
-改法：`GET /api/books` 的每项加上 `chapter_idx` / `sentence_idx` / `percent`（当前登录用户的）。用一条带 `LEFT JOIN progress` 的查询搞定。
+改法：`GET /api/books` 的每项加上 `chapter_idx` / `sentence_idx` / `percent`（当前登录用户的）。
+
+**实现**：handler 遍历 `books.List(db)` 的结果，对每本调 `progress.Get(s.db, u.ID, book.ID)`。**`books` 包保持不知道 `progress` 包的存在**（分层不被破坏）。书库规模是"主人 + 几个朋友"，N 次查询完全可接受，不为此写 JOIN。
+
+**没有进度记录时，三个字段必须是 0 而不是缺失**——前端直接拿它们渲染进度条，缺字段会渲染出 `undefined%`。
 
 ### 6.6 `POST /api/explain` 返回结构化两段（修改）
 
