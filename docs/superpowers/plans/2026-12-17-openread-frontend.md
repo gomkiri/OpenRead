@@ -1629,8 +1629,8 @@ import { useAuthStore } from './stores/auth'
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), meta: { public: true } },
-    { path: '/setup', name: 'setup', component: () => import('../views/SetupView.vue'), meta: { public: true } },
+    { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
+    { path: '/setup', name: 'setup', component: () => import('./views/SetupView.vue'), meta: { public: true } },
   ],
 })
 
@@ -1649,9 +1649,9 @@ router.beforeEach(async (to) => {
 **注意**：`needsSetup` 为 true 时**所有**路由都跳 `/setup`（包括 `/login`）——此时还没有任何账号，谈不上登录。
 
 **后续任务各自注册自己的路由**（不要在这里预先注册还不存在的视图）：
-- Task 9 在 `routes` 数组里加 `{ path: '/', name: 'library', component: () => import('../views/LibraryView.vue') }`
-- Task 11 加 `{ path: '/book/:id', name: 'reader', component: () => import('../views/ReaderView.vue') }`
-- Task 14 加 `{ path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue'), meta: { admin: true } }` 和 `{ path: '/users', name: 'users', component: () => import('../views/UsersView.vue'), meta: { admin: true } }`
+- Task 9 在 `routes` 数组里加 `{ path: '/', name: 'library', component: () => import('./views/LibraryView.vue') }`
+- Task 11 加 `{ path: '/book/:id', name: 'reader', component: () => import('./views/ReaderView.vue') }`
+- Task 14 加 `{ path: '/settings', name: 'settings', component: () => import('./views/SettingsView.vue'), meta: { admin: true } }` 和 `{ path: '/users', name: 'users', component: () => import('./views/UsersView.vue'), meta: { admin: true } }`
 
 - [ ] **Step 6: 运行测试与类型检查**
 
@@ -1778,7 +1778,7 @@ body {
 
 同时在 `web/src/router.ts` 的 `routes` 数组里加上书架路由（Task 8 只注册了 login/setup）：
 ```ts
-{ path: '/', name: 'library', component: () => import('../views/LibraryView.vue') },
+{ path: '/', name: 'library', component: () => import('./views/LibraryView.vue') },
 ```
 
 - [ ] **Step 5: 运行测试与类型检查**
@@ -2174,7 +2174,7 @@ function bookPercent(): number {
 
 在 `web/src/router.ts` 的 `routes` 数组里加上阅读器路由：
 ```ts
-{ path: '/book/:id', name: 'reader', component: () => import('../views/ReaderView.vue') },
+{ path: '/book/:id', name: 'reader', component: () => import('./views/ReaderView.vue') },
 ```
 
 - [ ] **Step 6: 运行测试与类型检查**
@@ -2493,8 +2493,8 @@ Expected: FAIL。
 
 在 `web/src/router.ts` 的 `routes` 数组里加上两条管理路由：
 ```ts
-{ path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue'), meta: { admin: true } },
-{ path: '/users', name: 'users', component: () => import('../views/UsersView.vue'), meta: { admin: true } },
+{ path: '/settings', name: 'settings', component: () => import('./views/SettingsView.vue'), meta: { admin: true } },
+{ path: '/users', name: 'users', component: () => import('./views/UsersView.vue'), meta: { admin: true } },
 ```
 
 - [ ] **Step 4: 接上 ☰ 的上下文行为**
