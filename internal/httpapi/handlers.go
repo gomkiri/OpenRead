@@ -629,7 +629,9 @@ func (s *server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	var users []userDTO
+	// A non-nil slice: a nil []userDTO would serialize as JSON null, and the
+	// frontend expects an array.
+	users := make([]userDTO, 0, 4)
 	for rows.Next() {
 		var u userDTO
 		if err := rows.Scan(&u.ID, &u.Username, &u.Role); err != nil {
