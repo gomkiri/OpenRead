@@ -79,6 +79,6 @@ export const api = {
   getSettings: () => request<Record<string, string>>('GET', '/api/admin/settings'),
   putSettings: (patch: Record<string, string | null>) => request<{ ok: boolean }>('PUT', '/api/admin/settings', patch),
   listUsers: () => request<User[]>('GET', '/api/admin/users'),
-  createUser: (username: string, password: string, role: string) => request<{ ok: boolean }>('POST', '/api/admin/users', { username, password, role }),
+  createUser: (username: string, password: string, role: 'admin' | 'reader') => request<{ ok: boolean }>('POST', '/api/admin/users', { username, password, role }),
   deleteUser: (id: number) => request<{ ok: boolean }>('DELETE', `/api/admin/users/${id}`),
 }
