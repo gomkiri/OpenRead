@@ -250,3 +250,68 @@ func TestExplainCachedResultIsSplit(t *testing.T) {
 		t.Errorf("cache value = %q, want raw response %q", cached, raw)
 	}
 }
+
+func TestExplainOnlyCollocationsMarker(t *testing.T) {
+	var calls int64
+	newFakeDeepSeek(t, "【搭配】in possession of 占有", &calls)
+	appDB := newAppDB(t)
+
+	got, err := ai.Explain(context.Background(), appDB, "sk-test", "The house is in possession of the bank.")
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if got.Structure != "" {
+		t.Errorf("Structure = %q, want empty", got.Structure)
+	}
+	if got.Collocations != "in possession of 占有" {
+		t.Errorf("Collocations = %q, want %q", got.Collocations, "in possession of 占有")
+	}
+}
+
+func TestExplainReversedMarkers(t *testing.T) {
+	var calls int64
+	newFakeDeepSeek(t, "【搭配】in possession of 占有\n【结构】这是主语从句。", &calls)
+	appDB := newAppDB(t)
+
+	got, err := ai.Explain(context.Background(), appDB, "sk-test", "What he said is true.")
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if got.Structure != "这是主语从句。" {
+		t.Errorf("Structure = %q, want %q", got.Structure, "这是主语从句。")
+	}
+	if got.Collocations != "in possession of 占有" {
+		t.Errorf("Collocations = %q, want %q", got.Collocations, "in possession of 占有")
+	}
+}
+
+func TestExplainWhitespaceOnlyResponse(t *testing.T) {
+	var calls int64
+	newFakeDeepSeek(t, "  \n\t  ", &calls)
+	appDB := newAppDB(t)
+
+	got, err := ai.Explain(context.Background(), appDB, "sk-test", "Hello.")
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if got.Structure != "" || got.Collocations != "" {
+		t.Errorf("Explain = %+v, want an empty Explanation", got)
+	}
+}
+
+func TestExplainTrimsSections(t *testing.T) {
+	var calls int64
+	newFakeDeepSeek(t, "  【结构】  这是主语从句。  \n\n  【搭配】  in possession of 占有  ", &calls)
+	appDB := newAppDB(t)
+
+	got, err := ai.Explain(context.Background(), appDB, "sk-test", "What he said is true.")
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if got.Structure != "这是主语从句。" {
+		t.Errorf("Structure = %q, want %q", got.Structure, "这是主语从句。")
+	}
+	if got.Collocations != "in possession of 占有" {
+		t.Errorf("Collocations = %q, want %q", got.Collocations, "in possession of 占有")
+	}
+}

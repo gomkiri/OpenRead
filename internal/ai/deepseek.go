@@ -39,7 +39,8 @@ var httpClient = &http.Client{Timeout: 60 * time.Second}
 const systemPrompt = "你是一名英语语法老师。请用中文解释下面英文句子的句子结构和固定搭配。\n" +
 	"严格按以下格式输出，不要有多余内容：\n" +
 	"【结构】<句子结构讲解>\n" +
-	"【搭配】<固定搭配讲解>"
+	"【搭配】<固定搭配讲解>\n" +
+	"不要翻译整句，保持简洁。"
 
 type chatMessage struct {
 	Role    string `json:"role"`
@@ -105,7 +106,9 @@ const (
 
 // splitExplanation splits a raw model response into its two sections. A
 // response without markers is returned entirely as Structure; a response with
-// only one marker leaves the other section empty.
+// only one marker leaves the other section empty. If the markers appear in
+// reverse order, the text between them is the collocations section and the
+// text after the structure marker is the structure section.
 func splitExplanation(raw string) Explanation {
 	sIdx := strings.Index(raw, structureMarker)
 	cIdx := strings.Index(raw, collocationsMarker)
@@ -115,8 +118,14 @@ func splitExplanation(raw string) Explanation {
 	if sIdx < 0 {
 		return Explanation{Collocations: strings.TrimSpace(raw[cIdx+len(collocationsMarker):])}
 	}
-	if cIdx <= sIdx {
+	if cIdx < 0 {
 		return Explanation{Structure: strings.TrimSpace(raw[sIdx+len(structureMarker):])}
+	}
+	if cIdx < sIdx {
+		return Explanation{
+			Structure:    strings.TrimSpace(raw[sIdx+len(structureMarker):]),
+			Collocations: strings.TrimSpace(raw[cIdx+len(collocationsMarker) : sIdx]),
+		}
 	}
 	return Explanation{
 		Structure:    strings.TrimSpace(raw[sIdx+len(structureMarker) : cIdx]),

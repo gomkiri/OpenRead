@@ -18,6 +18,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"openread/internal/ai"
 	"openread/internal/config"
 	"openread/internal/db"
 	"openread/internal/ecdict"
@@ -1158,5 +1159,56 @@ func TestListBooksProgressIsPerUser(t *testing.T) {
 	if bobBooks[0].Percent != 0 || bobBooks[0].ChapterIdx != 0 || bobBooks[0].SentenceIdx != 0 {
 		t.Errorf("bob progress = chapter %d sentence %d percent %v, want all zeros",
 			bobBooks[0].ChapterIdx, bobBooks[0].SentenceIdx, bobBooks[0].Percent)
+	}
+}
+
+func TestExplainResponseShape(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": "【结构】这是主谓宾结构。\n【搭配】depend on 依赖"}},
+			},
+		})
+	}))
+	t.Cleanup(upstream.Close)
+	oldBaseURL := ai.BaseURL
+	ai.BaseURL = upstream.URL
+	t.Cleanup(func() { ai.BaseURL = oldBaseURL })
+
+	base, _ := testServer(t)
+	admin := adminClient(t, base)
+
+	resp, body := putJSON(t, admin, base+"/api/admin/settings", map[string]string{
+		"deepseek_api_key": "sk-test",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put settings status %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body = postJSON(t, admin, base+"/api/explain", map[string]string{
+		"sentence": "It depends on you.",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("explain status %d: %s", resp.StatusCode, body)
+	}
+
+	// The frontend depends on exactly these two fields; the old explanation
+	// field must not appear.
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		t.Fatalf("decode explain body %q: %v", body, err)
+	}
+	if len(fields) != 2 {
+		t.Errorf("explain response must have exactly structure and collocations, got %s", body)
+	}
+	if got := fields["structure"]; got != "这是主谓宾结构。" {
+		t.Errorf("structure = %v, want %q", got, "这是主谓宾结构。")
+	}
+	if got := fields["collocations"]; got != "depend on 依赖" {
+		t.Errorf("collocations = %v, want %q", got, "depend on 依赖")
+	}
+	if _, ok := fields["explanation"]; ok {
+		t.Errorf("explain response must not contain explanation: %s", body)
 	}
 }
