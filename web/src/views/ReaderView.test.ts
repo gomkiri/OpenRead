@@ -96,6 +96,13 @@ describe('ReaderView', () => {
     expect(api.putPreferences).toHaveBeenCalledWith({ level: 'cet6' })
 
     await wrapper.get('[aria-label="阅读设置"]').trigger('click')
+    const softDark = wrapper.get('input[value="dark-soft"]')
+    expect(softDark.element.closest('label')?.textContent?.trim()).toBe('暗色')
+    await softDark.setValue(true)
+    expect(wrapper.get('.reader-page').classes()).toContain('theme-dark-soft')
+    expect(api.putPreferences).toHaveBeenCalledWith({ theme: 'dark-soft' })
+
+    expect(wrapper.get('input[value="dark"]').element.closest('label')?.textContent?.trim()).toBe('黑色')
     await wrapper.get('input[value="dark"]').setValue(true)
     expect(wrapper.get('.reader-page').classes()).toContain('theme-dark')
     expect(api.putPreferences).toHaveBeenCalledWith({ theme: 'dark' })

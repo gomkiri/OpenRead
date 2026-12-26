@@ -440,7 +440,7 @@ func TestPreferencesPutThenGet(t *testing.T) {
 
 	resp, body := putJSON(t, client, base+"/api/preferences", map[string]any{
 		"font_size": 24,
-		"theme":     "dark",
+		"theme":     "dark-soft",
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("put preferences status %d: %s", resp.StatusCode, body)
@@ -449,8 +449,8 @@ func TestPreferencesPutThenGet(t *testing.T) {
 	if p.FontSize != 24 {
 		t.Errorf("put font_size = %d, want 24", p.FontSize)
 	}
-	if p.Theme != "dark" {
-		t.Errorf("put theme = %q, want %q", p.Theme, "dark")
+	if p.Theme != "dark-soft" {
+		t.Errorf("put theme = %q, want %q", p.Theme, "dark-soft")
 	}
 
 	resp, body = get(t, client, base+"/api/preferences")
@@ -461,8 +461,8 @@ func TestPreferencesPutThenGet(t *testing.T) {
 	if p.FontSize != 24 {
 		t.Errorf("get font_size = %d, want 24", p.FontSize)
 	}
-	if p.Theme != "dark" {
-		t.Errorf("get theme = %q, want %q", p.Theme, "dark")
+	if p.Theme != "dark-soft" {
+		t.Errorf("get theme = %q, want %q", p.Theme, "dark-soft")
 	}
 }
 

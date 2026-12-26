@@ -11,9 +11,10 @@ import (
 
 // Themes a reader can pick.
 const (
-	ThemeLight = "light"
-	ThemeSepia = "sepia"
-	ThemeDark  = "dark"
+	ThemeLight    = "light"
+	ThemeSepia    = "sepia"
+	ThemeDark     = "dark"
+	ThemeDarkSoft = "dark-soft"
 )
 
 // Vocabulary level tags, easiest first. The frontend expands a selected
@@ -120,7 +121,7 @@ func Set(db *sql.DB, userID int64, p Preferences) error {
 // ErrInvalidTheme, ErrInvalidLevel or ErrInvalidRange.
 func Validate(p Preferences) error {
 	switch p.Theme {
-	case ThemeLight, ThemeSepia, ThemeDark:
+	case ThemeLight, ThemeSepia, ThemeDark, ThemeDarkSoft:
 	default:
 		return fmt.Errorf("%w: %q", ErrInvalidTheme, p.Theme)
 	}

@@ -13,7 +13,7 @@ export interface WordInfo {
 }
 export interface Preferences {
   font_size: number; line_height: number; para_gap: number
-  page_width: number; theme: 'light' | 'sepia' | 'dark'
+  page_width: number; theme: 'light' | 'sepia' | 'dark-soft' | 'dark'
   level: 'gk' | 'cet4' | 'cet6' | 'ky' | 'toefl' | 'ielts' | 'gre'
 }
 export interface Explanation { structure: string; collocations: string }

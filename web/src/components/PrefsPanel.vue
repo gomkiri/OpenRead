@@ -17,7 +17,8 @@ const sliders = [
 const themes = [
   { value: 'light', label: '白' },
   { value: 'sepia', label: '米黄' },
-  { value: 'dark', label: '暗色' },
+  { value: 'dark-soft', label: '暗色' },
+  { value: 'dark', label: '黑色' },
 ] as const
 
 function adjustment(key: (typeof sliders)[number]['key'], event: Event): Partial<Preferences> {
