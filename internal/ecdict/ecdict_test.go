@@ -50,6 +50,9 @@ func newECDict(t *testing.T) string {
 			"p:acknowledges/d:acknowledged/i:acknowledging/3:acknowledges/r:/t:/s:acknowledgment"},
 		{"truth", "truːθ", "n. 真相", "gk", ""},
 		{"analyze", "ˈænəlaɪz", "v. 分析", "cet4 ky", "p:analyzes/d:analyzed,analysed/i:analyzing"},
+		// Tagged only with levels parseLevels drops, so the stored levels
+		// string is empty.
+		{"apple", "ˈæpl", "n. 苹果", "zk oxford3000", ""},
 	}
 	for _, r := range rows {
 		if _, err := conn.Exec(insert, r[0], r[1], r[2], r[3], r[4]); err != nil {
@@ -77,6 +80,30 @@ func TestLookupResolvesInflection(t *testing.T) {
 	}
 	if len(wi.Levels) != 3 {
 		t.Fatalf("levels: %v", wi.Levels)
+	}
+}
+
+func TestLookupWithoutAllowedLevelsReturnsEmptyNonNilSlice(t *testing.T) {
+	appDB := importedFixture(t)
+
+	// Verify the import dropped both tags, leaving the stored levels empty.
+	var stored string
+	if err := appDB.QueryRow(`SELECT levels FROM words WHERE word = ?`, "apple").Scan(&stored); err != nil {
+		t.Fatalf("query levels for apple: %v", err)
+	}
+	if stored != "" {
+		t.Fatalf("stored levels for apple = %q, want empty", stored)
+	}
+
+	wi, ok := ecdict.Lookup(appDB, "apple")
+	if !ok || wi.Word != "apple" {
+		t.Fatalf("lookup apple failed: %+v ok=%v", wi, ok)
+	}
+	if wi.Levels == nil {
+		t.Fatal("Levels is nil; it must be a non-nil empty slice so JSON encodes []")
+	}
+	if len(wi.Levels) != 0 {
+		t.Fatalf("Levels = %v, want empty", wi.Levels)
 	}
 }
 

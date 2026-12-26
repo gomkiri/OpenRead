@@ -42,9 +42,9 @@ func Lookup(db *sql.DB, surface string) (WordInfo, bool) {
 	).Scan(&wi.Word, &wi.Phonetic, &wi.Definition, &wi.Translation, &levels); err != nil {
 		return WordInfo{}, false
 	}
-	if levels != "" {
-		wi.Levels = strings.Fields(levels)
-	}
+	// Always a non-nil slice: a nil []string would serialize as JSON null,
+	// which contradicts the array type the frontend expects.
+	wi.Levels = strings.Fields(levels)
 	return wi, true
 }
 
