@@ -19,6 +19,10 @@ const route = useRoute()
 const bookId = computed(() => Number(route.params.id))
 const chapters = ref<ChapterMeta[]>([])
 const chapter = ref<(ChapterContent & { index: number }) | null>(null)
+const nextChapter = computed(() => {
+  const position = chapters.value.findIndex(({ index }) => index === chapter.value?.index)
+  return position < 0 ? undefined : chapters.value[position + 1]
+})
 const scrollEl = ref<HTMLElement | null>(null)
 const bodyEl = ref<HTMLElement | null>(null)
 const drawerOpen = ref(false)
@@ -46,7 +50,7 @@ const sentenceCounts = new Map<number, number>()
 let words: HTMLElement[] = []
 let activeBookId = 0
 let requestId = 0
-let failedChapter: number | null = null
+let failedChapter: { index: number; fragment: string } | null = null
 let lastScrollTop = 0
 let saveTimer: number | undefined
 let saves = Promise.resolve()
@@ -100,7 +104,8 @@ function saveVisiblePosition() {
   cancelScheduledSave()
   const scroll = scrollEl.value
   const current = chapter.value
-  if (!scroll || !current) return
+  const body = bodyEl.value
+  if (!scroll || !current || !body) return
 
   const viewport = scroll.getBoundingClientRect()
   let anchor: HTMLElement | undefined
@@ -111,8 +116,7 @@ function saveVisiblePosition() {
     if (bounds.bottom > viewport.top) break
   }
   const count = sentenceCounts.get(current.index) ?? 0
-  const maxScroll = scroll.scrollHeight - scroll.clientHeight
-  const atEnd = maxScroll > 0 && scroll.scrollTop >= maxScroll - 1
+  const atEnd = viewport.height > 0 && body.getBoundingClientRect().bottom <= viewport.bottom + 1
   const sentence = Number(anchor?.dataset.s ?? 0)
   saveProgress(current.index, sentence, atEnd ? count : sentence)
 }
@@ -125,7 +129,18 @@ function scheduleSave() {
   saveTimer = window.setTimeout(saveVisiblePosition, 800)
 }
 
-async function loadChapter(index: number, restoreSentence = 0, saveOnLoad = false) {
+function scrollToFragment(fragment: string) {
+  if (!fragment || !bodyEl.value) return
+  const targets = bodyEl.value.querySelectorAll('[id], a[name]')
+  for (const target of targets) {
+    if (target.id === fragment || target.getAttribute('name') === fragment) {
+      target.scrollIntoView({ block: 'start' })
+      return
+    }
+  }
+}
+
+async function loadChapter(index: number, restoreSentence = 0, saveOnLoad = false, fragment = '') {
   const request = ++requestId
   loading.value = true
   loadError.value = ''
@@ -150,11 +165,15 @@ async function loadChapter(index: number, restoreSentence = 0, saveOnLoad = fals
       words.find((word) => Number(word.dataset.s) === restoreSentence)
         ?.scrollIntoView({ block: 'start' })
     }
+    scrollToFragment(fragment)
     lastScrollTop = scrollEl.value.scrollTop
-    if (saveOnLoad) saveProgress(index, 0)
+    if (saveOnLoad) {
+      if (fragment) saveVisiblePosition()
+      else saveProgress(index, 0)
+    }
   } catch {
     if (request !== requestId) return
-    failedChapter = saveOnLoad ? index : null
+    failedChapter = saveOnLoad ? { index, fragment } : null
     loadError.value = '章节加载失败。'
   } finally {
     if (request === requestId) loading.value = false
@@ -200,21 +219,56 @@ async function openBook(id: number) {
   }
 }
 
-function selectChapter(index: number) {
+function selectChapter(index: number, fragment?: string) {
   drawerOpen.value = false
   if (index === chapter.value?.index) {
     requestId++
     loading.value = false
     failedChapter = null
     loadError.value = ''
+    if (fragment !== undefined && scrollEl.value) {
+      lookup.close()
+      if (fragment) scrollToFragment(fragment)
+      else scrollEl.value.scrollTop = 0
+      lastScrollTop = scrollEl.value.scrollTop
+      saveVisiblePosition()
+    }
   } else {
-    void loadChapter(index, 0, true)
+    void loadChapter(index, 0, true, fragment)
   }
+}
+
+function openNextChapter() {
+  const next = nextChapter.value
+  if (!next || loading.value) return
+  selectChapter(next.index)
+}
+
+function clickChapterBody(event: MouseEvent) {
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null
+  const href = link?.getAttribute('href')?.trim()
+  if (!link || !href?.startsWith('#') || !chapter.value) {
+    lookup.click(event)
+    return
+  }
+
+  event.preventDefault()
+  const destination = link.getAttribute('data-reader-chapter')
+  const index = destination === null ? chapter.value.index : Number(destination)
+  if (!chapters.value.some((entry) => entry.index === index)) return
+
+  let fragment = href.slice(1)
+  try {
+    fragment = decodeURIComponent(fragment)
+  } catch {
+    // EPUBs can contain a literal percent sign in an anchor.
+  }
+  selectChapter(index, fragment)
 }
 
 function retryLoad() {
   if (failedChapter === null) void openBook(bookId.value)
-  else void loadChapter(failedChapter, 0, true)
+  else void loadChapter(failedChapter.index, 0, true, failedChapter.fragment)
 }
 
 function closePanel() {
@@ -311,7 +365,7 @@ onBeforeUnmount(() => {
         class="reader-body"
         :class="{ 'is-pressing': pressing }"
         data-chapter
-        @click="lookup.click"
+        @click="clickChapterBody"
         @dblclick="lookup.doubleClick"
         @pointerdown="lookup.pointerDown"
         @pointermove="lookup.pointerMove"
@@ -320,6 +374,12 @@ onBeforeUnmount(() => {
         @contextmenu="lookup.contextMenu"
         v-html="chapter.html"
       />
+      <footer v-if="chapter" class="reader-chapter-end">
+        <button v-if="nextChapter" type="button" :disabled="loading" @click="openNextChapter">
+          进入下一章
+        </button>
+        <p v-else>已读完本书</p>
+      </footer>
     </main>
     <BottomSheet :open="result !== null" :expanded="explaining || !!explanation" @close="lookup.close">
       <WordSheet
@@ -388,14 +448,36 @@ onBeforeUnmount(() => {
   touch-action: pan-y pinch-zoom;
 }
 
-.reader-body {
+.reader-body,
+.reader-chapter-end {
   max-width: min(var(--reader-page-width, 42em), 720px);
   margin-inline: auto;
   padding: 16px;
-  font: var(--reader-font-size, 17px) / var(--reader-line-height, 1.85) var(--font-reading);
+  font-size: var(--reader-font-size, 17px);
   background: var(--reader-paper, var(--gh-bg));
+}
+
+.reader-body {
+  font-family: var(--font-reading);
+  line-height: var(--reader-line-height, 1.85);
   overflow-wrap: anywhere;
 }
+
+.reader-chapter-end { text-align: center; }
+.reader-chapter-end p { margin: 0; color: var(--gh-fg-muted); }
+.reader-chapter-end button {
+  min-height: 44px;
+  padding: 8px 18px;
+  border: 1px solid var(--gh-border);
+  border-radius: 8px;
+  background: var(--gh-canvas);
+  color: var(--gh-accent);
+  font: inherit;
+  cursor: pointer;
+}
+.reader-chapter-end button:hover:enabled { border-color: var(--gh-accent); }
+.reader-chapter-end button:focus-visible { outline: 2px solid var(--gh-accent); outline-offset: 2px; }
+.reader-chapter-end button:disabled { color: var(--gh-fg-muted); cursor: default; }
 
 .reader-body :deep(p) { margin: 0 0 var(--reader-para-gap, 1em); }
 .reader-body :deep(img) { max-width: 100%; height: auto; }

@@ -120,23 +120,26 @@ func buildEPUB(t *testing.T) string {
     <meta name="cover" content="cover-image"/>
   </metadata>
   <manifest>
-    <item id="chapter1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
-    <item id="chapter2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="chapter1" href="front/chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="chapter2" href="text/chapter two.xhtml" media-type="application/xhtml+xml"/>
     <item id="cover-image" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/>
   </manifest>
   <spine><itemref idref="chapter1"/><itemref idref="chapter2"/></spine>
 </package>`)
-	addText("OEBPS/chapter1.xhtml", `<?xml version="1.0" encoding="UTF-8"?>
+	addText("OEBPS/front/chapter1.xhtml", `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Chapter One</title></head>
-<body><h1>Chapter 1</h1><p>The truth is out there.</p></body>
+<body><h1>Chapter 1</h1><p>The truth is out there.</p>
+  <a href="../text/chapter%20two.xhtml#section%202">Next chapter</a>
+  <a href="https://example.org/chapter.xhtml">External link</a>
+</body>
 </html>`)
-	addText("OEBPS/chapter2.xhtml", `<?xml version="1.0" encoding="UTF-8"?>
+	addText("OEBPS/text/chapter two.xhtml", `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Chapter Two</title></head>
-<body><h1>Chapter 2</h1><p>Second chapter text.</p></body>
+<body><h1 id="section 2">Chapter 2</h1><p>Second chapter text.</p></body>
 </html>`)
 	addBytes("OEBPS/cover.jpg", []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0x02, 0x03})
 
@@ -244,6 +247,11 @@ func TestImportPipeline(t *testing.T) {
 	}
 	if !strings.Contains(ch.HTML, `data-l="gk"`) {
 		t.Errorf("Chapter(0).HTML missing data-l=\"gk\" span:\n%s", ch.HTML)
+	}
+	for _, want := range []string{`href="#section%202" data-reader-chapter="1"`, `href="https://example.org/chapter.xhtml"`} {
+		if !strings.Contains(ch.HTML, want) {
+			t.Errorf("Chapter(0).HTML missing %s:\n%s", want, ch.HTML)
+		}
 	}
 
 	cover, err := books.Cover(appDB, id)

@@ -185,13 +185,16 @@ func TOC(db *sql.DB, bookID int64) ([]ChapterMeta, error) {
 // Chapter returns the annotated HTML of chapter idx of bookID.
 func Chapter(db *sql.DB, bookID int64, idx int) (ChapterContent, error) {
 	var c ChapterContent
+	var filePath string
 	err := db.QueryRow(
-		`SELECT title, html FROM chapters WHERE book_id = ? AND idx = ?`, bookID, idx,
-	).Scan(&c.Title, &c.HTML)
+		`SELECT chapters.title, chapters.html, books.file_path
+		 FROM chapters JOIN books ON books.id = chapters.book_id
+		 WHERE chapters.book_id = ? AND chapters.idx = ?`, bookID, idx,
+	).Scan(&c.Title, &c.HTML, &filePath)
 	if err != nil {
 		return ChapterContent{}, fmt.Errorf("query chapter %d: %w", idx, err)
 	}
-	c.HTML = chapterImageURLs(c.HTML, bookID, idx)
+	c.HTML = chapterURLs(c.HTML, filePath, bookID, idx)
 	return c, nil
 }
 

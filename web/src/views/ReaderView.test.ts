@@ -292,6 +292,7 @@ describe('ReaderView', () => {
     vi.useFakeTimers()
     const scroll = wrapper.get<HTMLElement>('.reader-scroll')
     vi.spyOn(scroll.element, 'getBoundingClientRect').mockReturnValue(rect(60, 660))
+    vi.spyOn(wrapper.get('[data-chapter]').element, 'getBoundingClientRect').mockReturnValue(rect(30, 860))
     const words = wrapper.findAll('[data-s]')
     vi.spyOn(words[0].element, 'getBoundingClientRect').mockReturnValue(rect(35, 55))
     vi.spyOn(words[1].element, 'getBoundingClientRect').mockReturnValue(rect(55, 75))
@@ -308,6 +309,68 @@ describe('ReaderView', () => {
     expect(api.putProgress).toHaveBeenCalledExactlyOnceWith(7, {
       chapter_idx: 0, sentence_idx: 1, percent: expect.closeTo(100 / 12),
     })
+  })
+
+  it('records chapter completion when the body ends before the footer has scrolled into view', async () => {
+    const { wrapper } = await mountReader()
+    vi.useFakeTimers()
+    const scroll = wrapper.get<HTMLElement>('.reader-scroll')
+    vi.spyOn(scroll.element, 'getBoundingClientRect').mockReturnValue(rect(60, 660))
+    vi.spyOn(wrapper.get('[data-chapter]').element, 'getBoundingClientRect').mockReturnValue(rect(-140, 660))
+    Object.defineProperties(scroll.element, {
+      clientHeight: { value: 600 },
+      scrollHeight: { value: 876 },
+    })
+    vi.spyOn(wrapper.get('[data-s="0"]').element, 'getBoundingClientRect').mockReturnValue(rect(55, 75))
+    scroll.element.scrollTop = 200
+    await scroll.trigger('scroll')
+    await vi.advanceTimersByTimeAsync(800)
+
+    expect(api.putProgress).toHaveBeenCalledExactlyOnceWith(7, {
+      chapter_idx: 0, sentence_idx: 0, percent: expect.closeTo(100 / 3),
+    })
+  })
+
+  it('opens the next TOC entry at its start and disables the chapter-end button while loading', async () => {
+    let finishChapter!: (content: ChapterContent) => void
+    vi.mocked(api.toc).mockResolvedValue([toc[0], { ...toc[1], index: 4 }])
+    vi.mocked(api.chapter).mockResolvedValueOnce(firstChapter)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishChapter = resolve }))
+    const { wrapper } = await mountReader()
+    const body = wrapper.get('[data-chapter]')
+    const next = wrapper.get('.reader-chapter-end button')
+    expect(next.text()).toBe('进入下一章')
+    expect(body.element.nextElementSibling).toBe(next.element.parentElement)
+    const scroll = wrapper.get('.reader-scroll')
+    scroll.element.scrollTop = 100
+
+    await next.trigger('click')
+    expect(next.attributes()).toHaveProperty('disabled')
+    await next.trigger('click')
+    expect(api.chapter).toHaveBeenCalledTimes(2)
+    expect(api.chapter).toHaveBeenLastCalledWith(7, 4)
+    expect(wrapper.get('h1').text()).toBe('Chapter one')
+    expect(api.putProgress).not.toHaveBeenCalled()
+
+    finishChapter(secondChapter)
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Chapter two')
+    expect(scroll.element.scrollTop).toBe(0)
+    expect(api.putProgress).toHaveBeenCalledExactlyOnceWith(7, {
+      chapter_idx: 4, sentence_idx: 0, percent: expect.closeTo(200 / 3),
+    })
+    expect(wrapper.get('.reader-chapter-end').text()).toBe('已读完本书')
+    expect(wrapper.find('.reader-chapter-end button').exists()).toBe(false)
+  })
+
+  it('shows the book-end notice below the body of a single-chapter book', async () => {
+    vi.mocked(api.toc).mockResolvedValue([toc[0]])
+    const { wrapper } = await mountReader()
+    const end = wrapper.get('.reader-chapter-end')
+    expect(wrapper.get('[data-chapter]').element.nextElementSibling).toBe(end.element)
+    expect(end.text()).toBe('已读完本书')
+    expect(end.find('button').exists()).toBe(false)
+    expect(api.putProgress).not.toHaveBeenCalled()
   })
 
   it('shows the directory and keeps the old chapter until the next one is ready', async () => {
@@ -333,6 +396,38 @@ describe('ReaderView', () => {
     expect(api.putProgress).toHaveBeenCalledExactlyOnceWith(7, {
       chapter_idx: 1, sentence_idx: 0, percent: (4 / 9) * 100,
     })
+  })
+
+  it('opens an EPUB contents link at its anchor without leaving the book, including on retry', async () => {
+    vi.mocked(api.chapter)
+      .mockResolvedValueOnce({
+        ...firstChapter,
+        html: '<a href="#section%202" data-reader-chapter="1"><span data-w="Next">Next</span></a>',
+      })
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce({
+        ...secondChapter,
+        html: '<a href="#7299">Jump</a><p id="section 2">Section two</p><a name="7299"></a>',
+      })
+
+    const { wrapper, router } = await mountReader()
+    await wrapper.get('[data-w="Next"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Chapter one')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+
+    expect(api.chapter).toHaveBeenLastCalledWith(7, 1)
+    expect(wrapper.get('h1').text()).toBe('Chapter two')
+    expect(scrollIntoView.mock.contexts).toEqual([wrapper.get('[id="section 2"]').element])
+    expect(router.currentRoute.value.fullPath).toBe('/book/7')
+    expect(api.putProgress).toHaveBeenCalledWith(7, expect.objectContaining({ chapter_idx: 1 }))
+
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    wrapper.get('a[href="#7299"]').element.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(true)
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(wrapper.get('a[name="7299"]').element)
+    expect(api.chapter).toHaveBeenCalledTimes(3)
   })
 
   it('keeps chapter changes ordered behind a scroll save already in flight', async () => {
@@ -376,13 +471,14 @@ describe('ReaderView', () => {
     })
   })
 
-  it('retries a failed chapter change without replacing the old chapter prematurely', async () => {
+  it('retries a failed chapter-end navigation without replacing the old chapter prematurely', async () => {
     vi.mocked(api.chapter).mockResolvedValueOnce(firstChapter).mockRejectedValueOnce(new Error('network'))
     const { wrapper } = await mountReader()
-    await wrapper.get('[aria-label="章节目录"]').trigger('click')
-    await wrapper.findAll('dialog li button')[1].trigger('click')
+    const next = wrapper.get('.reader-chapter-end button')
+    await next.trigger('click')
     await flushPromises()
     expect(wrapper.get('h1').text()).toBe('Chapter one')
+    expect(next.attributes()).not.toHaveProperty('disabled')
     expect(api.putProgress).not.toHaveBeenCalled()
 
     await wrapper.get('[role="alert"] button').trigger('click')
@@ -431,6 +527,7 @@ describe('ReaderView', () => {
     const words = wrapper.findAll('[data-s]')
     const scroll = wrapper.get<HTMLElement>('.reader-scroll')
     vi.spyOn(scroll.element, 'getBoundingClientRect').mockReturnValue(rect(60, 660))
+    vi.spyOn(wrapper.get('[data-chapter]').element, 'getBoundingClientRect').mockReturnValue(rect(30, 860))
     vi.spyOn(words[0].element, 'getBoundingClientRect').mockReturnValue(rect(30, 45))
     vi.spyOn(words[1].element, 'getBoundingClientRect').mockReturnValue(rect(45, 60))
     vi.spyOn(words[2].element, 'getBoundingClientRect').mockReturnValue(rect(60, 75))

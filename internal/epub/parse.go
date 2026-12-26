@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"path"
 	"strings"
 
@@ -129,6 +130,34 @@ func readPackage(files map[string]*zip.File) (opfPackage, string, error) {
 		return opf, "", fmt.Errorf("parse opf: %w", err)
 	}
 	return opf, path.Dir(opfPath), nil
+}
+
+// ChapterPaths reads the package metadata and returns the archive paths in
+// the same order as the chapters stored during import.
+func ChapterPaths(epubPath string) ([]string, error) {
+	archive, err := zip.OpenReader(epubPath)
+	if err != nil {
+		return nil, err
+	}
+	defer archive.Close()
+
+	opf, dir, err := readPackage(indexZip(&archive.Reader))
+	if err != nil {
+		return nil, err
+	}
+	spine, err := chapterItems(opf, manifestByID(opf))
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(spine))
+	for _, item := range spine {
+		name := fullPath(dir, item.Href)
+		if decoded, err := url.PathUnescape(name); err == nil {
+			name = strings.ToLower(path.Clean(decoded))
+		}
+		paths = append(paths, name)
+	}
+	return paths, nil
 }
 
 func manifestByID(opf opfPackage) map[string]opfItem {
