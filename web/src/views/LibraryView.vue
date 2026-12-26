@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { api } from '../api/client'
 import type { BookMeta } from '../api/types'
 import ProgressBar from '../components/ProgressBar.vue'
+import SideNav from '../components/SideNav.vue'
 import { useAuthStore } from '../stores/auth'
 import { useLibraryStore } from '../stores/library'
 
@@ -12,10 +14,22 @@ const library = useLibraryStore()
 const isAdmin = computed(() => auth.user?.role === 'admin')
 const fileInput = ref<HTMLInputElement | null>(null)
 const failedCovers = ref<Set<number>>(new Set())
+const importing = ref(false)
+const deletingId = ref<number | null>(null)
+const navOpen = ref(false)
 
 onMounted(() => {
   void library.load()
 })
+
+// A successful load replaces the books array; retry cover images that may have
+// failed transiently (e.g. a request racing an import/reload).
+watch(
+  () => library.books,
+  () => {
+    failedCovers.value = new Set()
+  },
+)
 
 function showCover(book: BookMeta): boolean {
   return book.has_cover && !failedCovers.value.has(book.id)
@@ -31,29 +45,57 @@ function initial(title: string): string {
   return title.trim().charAt(0).toUpperCase() || '?'
 }
 
+function authorLabel(book: BookMeta): string {
+  return book.author || '佚名'
+}
+
 function progressLabel(percent: number): string {
-  if (percent <= 0) return '还没开始'
-  if (percent >= 100) return '已读 100%'
-  return `已读 ${Math.round(percent)}%`
+  const pct = Math.round(percent)
+  if (pct <= 0) return '还没开始'
+  if (pct >= 100) return '已读 100%'
+  return `已读 ${pct}%`
 }
 
 function chooseFile() {
+  if (importing.value) return
   fileInput.value?.click()
 }
 
 async function onFileChange(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  if (!file) return
-  await library.importBook(file)
-  input.value = ''
+  if (!file || importing.value) {
+    input.value = ''
+    return
+  }
+  importing.value = true
+  try {
+    await library.importBook(file)
+  } finally {
+    importing.value = false
+    input.value = ''
+  }
+}
+
+async function confirmDelete(book: BookMeta) {
+  if (deletingId.value !== null) return
+  const confirmed = window.confirm(
+    `删除《${book.title}》？\n这会移除导入的 epub 和所有读者的阅读进度，且无法恢复。`,
+  )
+  if (!confirmed) return
+  deletingId.value = book.id
+  try {
+    await library.remove(book.id)
+  } finally {
+    deletingId.value = null
+  }
 }
 </script>
 
 <template>
   <div class="library-page">
     <header class="library-header">
-      <button type="button" class="menu-button" aria-label="打开导航">☰</button>
+      <button type="button" class="menu-button" aria-label="打开导航" :aria-expanded="navOpen" @click="navOpen = true">☰</button>
       <h1 class="page-title">书架</h1>
       <template v-if="isAdmin">
         <input
@@ -63,9 +105,12 @@ async function onFileChange(event: Event) {
           accept=".epub,application/epub+zip"
           @change="onFileChange"
         />
-        <button type="button" class="import-button" @click="chooseFile">＋ 导入 epub</button>
+        <button type="button" class="import-button" :disabled="importing" @click="chooseFile">
+          {{ importing ? '导入中…' : '＋ 导入 epub' }}
+        </button>
       </template>
     </header>
+    <SideNav v-if="navOpen" :admin="isAdmin" @close="navOpen = false" @navigate="navOpen = false" />
 
     <p v-if="library.error" class="library-error" role="alert">{{ library.error }}</p>
     <p v-else-if="library.loading" class="library-status">加载中…</p>
@@ -73,18 +118,33 @@ async function onFileChange(event: Event) {
 
     <div class="book-grid">
       <article v-for="book in library.books" :key="book.id" class="book-card">
-        <div class="book-cover">
-          <img
-            v-if="showCover(book)"
-            class="cover-img"
-            :src="api.coverUrl(book.id)"
-            :alt="book.title"
-            @error="coverFailed(book.id)"
-          />
-          <div v-else class="cover-placeholder" aria-hidden="true">{{ initial(book.title) }}</div>
-        </div>
-        <h2 class="book-title" :title="book.title">{{ book.title }}</h2>
-        <p class="book-author" :title="book.author">{{ book.author }}</p>
+        <RouterLink
+          class="book-link"
+          :to="{ name: 'reader', params: { id: book.id } }"
+          :aria-label="book.title.trim() ? undefined : '打开书籍'"
+        >
+          <div class="book-cover">
+            <img
+              v-if="showCover(book)"
+              class="cover-img"
+              :src="api.coverUrl(book.id)"
+              alt=""
+              @error="coverFailed(book.id)"
+            />
+            <div v-else class="cover-placeholder" aria-hidden="true">{{ initial(book.title) }}</div>
+          </div>
+          <h2 class="book-title" :title="book.title">{{ book.title }}</h2>
+        </RouterLink>
+        <button
+          v-if="isAdmin"
+          type="button"
+          class="delete-button"
+          :disabled="deletingId === book.id"
+          @click.stop="confirmDelete(book)"
+        >
+          {{ deletingId === book.id ? '删除中…' : '删除' }}
+        </button>
+        <p class="book-author" :title="authorLabel(book)">{{ authorLabel(book) }}</p>
         <ProgressBar :percent="book.percent" />
         <p class="progress-label">{{ progressLabel(book.percent) }}</p>
       </article>
@@ -112,9 +172,13 @@ async function onFileChange(event: Event) {
 }
 
 .menu-button {
-  width: 32px;
-  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0;
+  font-family: var(--font-ui);
   font-size: 16px;
   line-height: 1;
   color: var(--gh-fg);
@@ -141,8 +205,9 @@ async function onFileChange(event: Event) {
 }
 
 .import-button {
-  min-height: 32px;
-  padding: 4px 12px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 14px;
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 600;
@@ -185,16 +250,25 @@ async function onFileChange(event: Event) {
 }
 
 .book-card {
+  --card-padding: 10px;
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 10px;
+  padding: var(--card-padding);
   background: var(--gh-bg);
   border: 1px solid var(--gh-border);
   border-radius: 6px;
 }
 
+.book-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
 .book-cover {
+  position: relative;
   width: 100%;
   aspect-ratio: 3 / 4;
   overflow: hidden;
@@ -221,8 +295,31 @@ async function onFileChange(event: Event) {
   background: var(--gh-canvas);
 }
 
+.delete-button {
+  position: absolute;
+  top: calc(var(--card-padding) + 6px);
+  right: calc(var(--card-padding) + 6px);
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gh-danger);
+  background: var(--gh-bg);
+  border: 1px solid var(--gh-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.delete-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .book-title {
   margin: 8px 0 2px;
+  min-height: 1.4em;
   font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
@@ -232,8 +329,11 @@ async function onFileChange(event: Event) {
   text-overflow: ellipsis;
 }
 
+.book-link:hover .book-title { text-decoration: underline; }
+
 .book-author {
   margin: 0 0 8px;
+  min-height: 1.4em;
   font-size: 12px;
   line-height: 1.4;
   color: var(--gh-fg-muted);

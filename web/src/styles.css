@@ -28,6 +28,29 @@
   --font-reading: Charter, Georgia, "Times New Roman", serif;
 }
 
+.theme-sepia {
+  --reader-canvas: #f5ecd9;
+  --reader-paper: #faf6ec;
+  --gh-bg: #faf6ec;
+  --gh-canvas: #f5ecd9;
+}
+
+.theme-dark {
+  color-scheme: dark;
+  --reader-canvas: #0d1117;
+  --gh-bg: #0d1117;
+  --gh-canvas: #161b22;
+  --gh-border: #30363d;
+  --gh-border-muted: #30363d;
+  --gh-fg: #c9d1d9;
+  --gh-fg-muted: #8b949e;
+  --gh-fg-subtle: #8b949e;
+  --gh-accent: #58a6ff;
+  --gh-accent-muted: #1f3450;
+  --gh-danger: #ff7b72;
+  --gh-selection-fg: #1f2328;
+}
+
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -35,3 +58,11 @@ body {
   background: var(--gh-canvas);
   color: var(--gh-fg);
 }
+
+span.lv-gk    { border-bottom: 2px solid var(--gh-green); }
+span.lv-cet4  { border-bottom: 2px solid var(--gh-blue); }
+span.lv-cet6  { border-bottom: 2px solid var(--gh-orange); }
+span.lv-ky    { border-bottom: 2px solid var(--gh-purple); }
+span.lv-toefl { border-bottom: 2px solid var(--gh-teal); }
+span.lv-ielts { border-bottom: 2px solid var(--gh-pink); }
+span.lv-gre   { border-bottom: 2px solid var(--gh-fg); }

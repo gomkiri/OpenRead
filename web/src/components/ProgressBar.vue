@@ -7,6 +7,6 @@ defineProps<{ percent: number }>()
 </template>
 
 <style scoped>
-.progress-track { height: 4px; background: var(--gh-border-muted); border-radius: 2px; overflow: hidden; }
+.progress-track { height: 4px; background: var(--gh-canvas); border-radius: 2px; overflow: hidden; }
 .progress-fill { height: 4px; background: var(--gh-green); border-radius: 2px; }
 </style>
