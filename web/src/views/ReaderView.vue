@@ -325,6 +325,7 @@ onBeforeUnmount(() => {
         :info="result.info"
         :loading="lookingUp"
         :error="lookupError"
+        @translate="lookup.translateSelected"
       />
       <TranslateSheet
         v-else-if="result?.kind === 'sentence'"

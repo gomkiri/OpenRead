@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,16 +120,26 @@ func buildOneChapterEPUB(t *testing.T) string {
     <dc:language>en</dc:language>
   </metadata>
   <manifest>
-    <item id="chapter1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="chapter1" href="text/chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="diagram" href="images/diagram%20one.png" media-type="image/png"/>
   </manifest>
   <spine><itemref idref="chapter1"/></spine>
 </package>`)
-	addText("OEBPS/chapter1.xhtml", `<?xml version="1.0" encoding="UTF-8"?>
+	addText("OEBPS/text/chapter1.xhtml", `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>Chapter One</title></head>
-<body><h1>Chapter 1</h1><p>The truth is out there.</p></body>
+<body><h1>Chapter 1</h1><p>The truth is out there.</p>
+<img src="../images/diagram%20one.png" alt="Diagram" />
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <image xlink:href="../images/diagram%20one.png" />
+</svg></body>
 </html>`)
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX8sAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addText("OEBPS/images/diagram one.png", string(png))
 
 	if err := zw.Close(); err != nil {
 		t.Fatalf("close zip: %v", err)
@@ -1040,6 +1052,110 @@ func importBook(t *testing.T, admin *http.Client, base string) int64 {
 		t.Fatal("import returned zero book id")
 	}
 	return imported.ID
+}
+
+func TestChapterServesImagesFromStoredEPUB(t *testing.T) {
+	base, appDB := testServer(t)
+	admin := adminClient(t, base)
+	id := importBook(t, admin, base)
+	chapter := fmt.Sprintf("/api/books/%d/chapters/0", id)
+	query := url.Values{"src": {"../images/diagram%20one.png"}}
+	image := chapter + "/image?" + query.Encode()
+
+	var storedHTML string
+	if err := appDB.QueryRow("SELECT html FROM chapters WHERE book_id = ? AND idx = 0", id).Scan(&storedHTML); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(storedHTML, `src="../images/diagram%20one.png"`) {
+		t.Fatal("stored chapter should still contain the original relative URL")
+	}
+	resp, body := get(t, admin, base+chapter)
+	var rendered struct{ HTML string }
+	if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &rendered) != nil {
+		t.Fatalf("chapter returned %d: %s", resp.StatusCode, body)
+	}
+	for _, attr := range []string{"src", "xlink:href"} {
+		if !strings.Contains(rendered.HTML, attr+`="`+image+`"`) {
+			t.Errorf("chapter is missing the rewritten %s", attr)
+		}
+	}
+
+	resp, body = get(t, admin, base+image)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/png" || !strings.HasPrefix(body, "\x89PNG") {
+		t.Fatalf("image returned %d (%s)", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	resp, _ = get(t, newClient(t), base+image)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("unauthenticated image request returned %d, want 401", resp.StatusCode)
+	}
+	for _, source := range []string{"chapter1.xhtml", "../images/missing.png"} {
+		query.Set("src", source)
+		resp, _ = get(t, admin, base+chapter+"/image?"+query.Encode())
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("request for %q returned %d, want 404", source, resp.StatusCode)
+		}
+	}
+}
+
+func TestLookupDistinguishesEmptyDictionaryFromUnknownWord(t *testing.T) {
+	base, appDB := testServer(t)
+	admin := adminClient(t, base)
+	lookup := base + "/api/lookup?word=unknown"
+	resp, body := get(t, admin, lookup)
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(body, "dictionary not loaded") {
+		t.Fatalf("empty dictionary returned %d: %s", resp.StatusCode, body)
+	}
+	if _, err := appDB.Exec("INSERT INTO words (word) VALUES ('truth')"); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = get(t, admin, lookup)
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(body, "word not found") {
+		t.Fatalf("unknown word returned %d: %s", resp.StatusCode, body)
+	}
+}
+
+func TestBundledDictionaryServesLookupAndAnnotatesNewBooks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prepared words.db")
+	writable, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ecdict.Import(writable, newECDict(t)); err != nil {
+		writable.Close()
+		t.Fatal(err)
+	}
+	if err := writable.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dictionary, err := ecdict.OpenPrepared(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { dictionary.Close() })
+
+	appDB := newAppDB(t)
+	server := httptest.NewServer(httpapi.NewWithDictionary(config.Config{DataDir: t.TempDir()}, appDB, dictionary))
+	t.Cleanup(server.Close)
+	admin := adminClient(t, server.URL)
+	resp, body := get(t, admin, server.URL+"/api/lookup?word=truth")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"levels":["gk"]`) {
+		t.Fatalf("bundled lookup returned %d: %s", resp.StatusCode, body)
+	}
+	id := importBook(t, admin, server.URL)
+	var html string
+	if err := appDB.QueryRow("SELECT html FROM chapters WHERE book_id = ?", id).Scan(&html); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html, `data-w="truth" data-l="gk"`) {
+		t.Fatal("imported chapter is missing the vocabulary level")
+	}
+	var words int
+	if err := appDB.QueryRow("SELECT COUNT(*) FROM words").Scan(&words); err != nil || words != 0 {
+		t.Fatalf("application dictionary table has %d words, err = %v", words, err)
+	}
+	if _, err := dictionary.Exec("DELETE FROM words"); err == nil {
+		t.Fatal("bundled dictionary connection allowed a write")
+	}
 }
 
 // bookListDTO mirrors one entry of the book list response.

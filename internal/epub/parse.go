@@ -43,25 +43,11 @@ func Parse(epubPath string) (*Book, error) {
 
 	files := indexZip(&zr.Reader)
 
-	opfPath, err := findOPFPath(files)
+	opf, opfDir, err := readPackage(files)
 	if err != nil {
 		return nil, err
 	}
-	opfBytes, err := readZip(files, opfPath)
-	if err != nil {
-		return nil, fmt.Errorf("read opf: %w", err)
-	}
-
-	var opf opfPackage
-	if err := xml.Unmarshal(opfBytes, &opf); err != nil {
-		return nil, fmt.Errorf("parse opf: %w", err)
-	}
-
-	opfDir := path.Dir(opfPath)
-	manifest := make(map[string]opfItem, len(opf.Manifest.Items))
-	for _, it := range opf.Manifest.Items {
-		manifest[it.ID] = it
-	}
+	manifest := manifestByID(opf)
 
 	book := &Book{
 		Title:  metadataValue(opf.Metadata, "title"),
@@ -104,14 +90,11 @@ func Parse(epubPath string) (*Book, error) {
 		}
 	}
 
-	for _, ref := range opf.Spine.ItemRefs {
-		it, ok := manifest[ref.IDREF]
-		if !ok {
-			return nil, fmt.Errorf("spine references missing manifest id %q", ref.IDREF)
-		}
-		if !isXHTML(it) {
-			continue
-		}
+	spine, err := chapterItems(opf, manifest)
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range spine {
 		full := fullPath(opfDir, it.Href)
 		doc, err := readZip(files, full)
 		if err != nil {
@@ -130,6 +113,44 @@ func Parse(epubPath string) (*Book, error) {
 	}
 
 	return book, nil
+}
+
+func readPackage(files map[string]*zip.File) (opfPackage, string, error) {
+	var opf opfPackage
+	opfPath, err := findOPFPath(files)
+	if err != nil {
+		return opf, "", err
+	}
+	doc, err := readZip(files, opfPath)
+	if err != nil {
+		return opf, "", fmt.Errorf("read opf: %w", err)
+	}
+	if err := xml.Unmarshal(doc, &opf); err != nil {
+		return opf, "", fmt.Errorf("parse opf: %w", err)
+	}
+	return opf, path.Dir(opfPath), nil
+}
+
+func manifestByID(opf opfPackage) map[string]opfItem {
+	manifest := make(map[string]opfItem, len(opf.Manifest.Items))
+	for _, it := range opf.Manifest.Items {
+		manifest[it.ID] = it
+	}
+	return manifest
+}
+
+func chapterItems(opf opfPackage, manifest map[string]opfItem) ([]opfItem, error) {
+	var chapters []opfItem
+	for _, ref := range opf.Spine.ItemRefs {
+		it, ok := manifest[ref.IDREF]
+		if !ok {
+			return nil, fmt.Errorf("spine references missing manifest id %q", ref.IDREF)
+		}
+		if isXHTML(it) {
+			chapters = append(chapters, it)
+		}
+	}
+	return chapters, nil
 }
 
 // titleFor resolves a chapter title: nav.xhtml/NCX entry first, then the

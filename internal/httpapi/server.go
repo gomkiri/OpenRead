@@ -19,8 +19,9 @@ const spaDir = "web/dist"
 
 // server carries the dependencies shared by every handler.
 type server struct {
-	cfg config.Config
-	db  *sql.DB
+	cfg        config.Config
+	db         *sql.DB
+	dictionary *sql.DB
 }
 
 // New builds the full HTTP handler: every /api route, /healthz, and the SPA
@@ -28,6 +29,11 @@ type server struct {
 // ai package (base URL and model); the DeepSeek/Volc API keys are read from the
 // settings table at request time, never from config.
 func New(cfg config.Config, db *sql.DB) http.Handler {
+	return NewWithDictionary(cfg, db, db)
+}
+
+// NewWithDictionary uses a separate read-only word index for lookups and EPUB annotation.
+func NewWithDictionary(cfg config.Config, db, dictionary *sql.DB) http.Handler {
 	if cfg.DeepSeekBaseURL != "" {
 		ai.BaseURL = cfg.DeepSeekBaseURL
 	}
@@ -35,7 +41,7 @@ func New(cfg config.Config, db *sql.DB) http.Handler {
 		ai.Model = cfg.DeepSeekModel
 	}
 
-	s := &server{cfg: cfg, db: db}
+	s := &server{cfg: cfg, db: db, dictionary: dictionary}
 
 	mux := http.NewServeMux()
 
@@ -50,6 +56,7 @@ func New(cfg config.Config, db *sql.DB) http.Handler {
 	mux.HandleFunc("DELETE /api/books/{id}", s.handleDeleteBook)
 	mux.HandleFunc("GET /api/books/{id}", s.handleBookTOC)
 	mux.HandleFunc("GET /api/books/{id}/chapters/{idx}", s.handleChapter)
+	mux.HandleFunc("GET /api/books/{id}/chapters/{idx}/image", s.handleChapterImage)
 	mux.HandleFunc("GET /api/books/{id}/cover", s.handleCover)
 	mux.HandleFunc("GET /api/books/{id}/progress", s.handleGetProgress)
 	mux.HandleFunc("PUT /api/books/{id}/progress", s.handlePutProgress)

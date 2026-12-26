@@ -77,6 +77,15 @@ func Import(db *sql.DB, ecdictPath string) error {
 	}
 	defer lemmaStmt.Close()
 
+	aliasStmt, err := tx.Prepare(`
+		INSERT INTO lemma_index (surface, base)
+		VALUES (?, ?)
+		ON CONFLICT(surface) DO NOTHING`)
+	if err != nil {
+		return fmt.Errorf("prepare lemma alias insert: %w", err)
+	}
+	defer aliasStmt.Close()
+
 	for rows.Next() {
 		var word, phonetic, definition, translation, tag, exchange string
 		if err := rows.Scan(&word, &phonetic, &definition, &translation, &tag, &exchange); err != nil {
@@ -87,18 +96,21 @@ func Import(db *sql.DB, ecdictPath string) error {
 			continue
 		}
 
-		if _, err := wordStmt.Exec(
-			word, phonetic, definition, translation, parseLevels(tag),
-		); err != nil {
+		levels := parseLevels(tag)
+		if _, err := wordStmt.Exec(word, phonetic, definition, translation, levels); err != nil {
 			return fmt.Errorf("insert word %q: %w", word, err)
 		}
 
-		base := strings.ToLower(word)
-		if err := upsertLemma(lemmaStmt, base, word); err != nil {
+		base := word
+		original, forms := parseExchange(exchange)
+		if original != "" && levels == "" {
+			base = original
+		}
+		if err := upsertLemma(lemmaStmt, normalizeSurface(word), base); err != nil {
 			return err
 		}
-		for _, form := range exchangeForms(exchange) {
-			if err := upsertLemma(lemmaStmt, form, word); err != nil {
+		for _, form := range forms {
+			if err := upsertLemma(aliasStmt, form, base); err != nil {
 				return err
 			}
 		}
@@ -179,22 +191,24 @@ func parseLevels(tag string) string {
 	return strings.Join(levels, " ")
 }
 
-// exchangeForms extracts the inflected forms from an ECDICT exchange value of
-// the form "p:plays/d:played/i:playing". Each value may contain several
-// comma-separated forms; the prefix letter is irrelevant.
-func exchangeForms(exchange string) []string {
-	var forms []string
+// parseExchange reads forward inflections and the reverse 0: link to the
+// original word. The 1: entry describes the inflection type.
+func parseExchange(exchange string) (original string, forms []string) {
 	for _, group := range strings.Split(exchange, "/") {
-		_, value, ok := strings.Cut(group, ":")
+		kind, value, ok := strings.Cut(group, ":")
 		if !ok {
 			continue
 		}
-		for _, form := range strings.Split(value, ",") {
-			form = strings.ToLower(strings.TrimSpace(form))
-			if form != "" {
-				forms = append(forms, form)
+		switch kind {
+		case "0":
+			original = strings.TrimSpace(value)
+		case "p", "d", "i", "3", "r", "t", "s":
+			for _, form := range strings.Split(value, ",") {
+				if normalized := normalizeSurface(form); normalized != "" {
+					forms = append(forms, normalized)
+				}
 			}
 		}
 	}
-	return forms
+	return original, forms
 }

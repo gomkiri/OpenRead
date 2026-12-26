@@ -14,6 +14,7 @@ import (
 	"openread/internal/auth"
 	"openread/internal/books"
 	"openread/internal/ecdict"
+	"openread/internal/epub"
 	"openread/internal/preferences"
 	"openread/internal/progress"
 	"openread/internal/settings"
@@ -265,7 +266,7 @@ func (s *server) handleImportBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := books.Import(s.db, tmpPath, s.cfg.DataDir)
+	id, err := books.ImportWithDictionary(s.db, s.dictionary, tmpPath, s.cfg.DataDir)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "import failed")
 		return
@@ -366,7 +367,40 @@ func (s *server) handleCover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no cover")
 		return
 	}
-	w.Header().Set("Content-Type", http.DetectContentType(data))
+	mediaType := epub.ImageType(data)
+	if mediaType == "" {
+		writeError(w, http.StatusNotFound, "unsupported cover image")
+		return
+	}
+	writeImage(w, data, mediaType)
+}
+
+func (s *server) handleChapterImage(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requireUser(w, r); !ok {
+		return
+	}
+	id, idErr := pathID(r)
+	idx, idxErr := pathIdx(r)
+	if idErr != nil || idxErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid book or chapter")
+		return
+	}
+	data, mediaType, err := books.ChapterImage(s.db, id, idx, r.URL.Query().Get("src"))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) {
+			writeError(w, http.StatusNotFound, "image not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "read image failed")
+		return
+	}
+	writeImage(w, data, mediaType)
+}
+
+func writeImage(w http.ResponseWriter, data []byte, mediaType string) {
+	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
@@ -511,8 +545,17 @@ func (s *server) handleLookup(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireUser(w, r); !ok {
 		return
 	}
-	wi, ok := ecdict.Lookup(s.db, r.URL.Query().Get("word"))
+	wi, ok := ecdict.Lookup(s.dictionary, r.URL.Query().Get("word"))
 	if !ok {
+		var loaded bool
+		if err := s.dictionary.QueryRowContext(r.Context(), "SELECT EXISTS (SELECT 1 FROM words)").Scan(&loaded); err != nil {
+			writeError(w, http.StatusInternalServerError, "read dictionary failed")
+			return
+		}
+		if !loaded {
+			writeError(w, http.StatusNotFound, "dictionary not loaded")
+			return
+		}
 		writeError(w, http.StatusNotFound, "word not found")
 		return
 	}

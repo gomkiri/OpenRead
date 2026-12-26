@@ -48,6 +48,11 @@ type volcRequest struct {
 }
 
 type volcResponse struct {
+	ResponseMetadata struct {
+		Error *struct {
+			Code string `json:"Code"`
+		} `json:"Error"`
+	} `json:"ResponseMetadata"`
 	TranslationList []struct {
 		Translation string `json:"Translation"`
 	} `json:"TranslationList"`
@@ -125,6 +130,9 @@ func callTextTranslate(ctx context.Context, accessKey, secretKey, sentence strin
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
 		return "", fmt.Errorf("decode texttranslate response: %w", err)
 	}
+	if upstream := parsed.ResponseMetadata.Error; upstream != nil {
+		return "", fmt.Errorf("texttranslate rejected request: %s", upstream.Code)
+	}
 	if len(parsed.TranslationList) == 0 {
 		return "", errors.New("texttranslate returned no translations")
 	}
@@ -160,8 +168,9 @@ func signV4(accessKey, secretKey string, now time.Time, method, path, query stri
 	}
 	signedHeaders := strings.Join(names, ";")
 
-	canonicalRequest := method + "\n" + path + "\n" + query + "\n" +
-		canonicalHeaders.String() + signedHeaders + "\n" + sha256HexBytes(body)
+	canonicalRequest := strings.Join([]string{
+		method, path, query, canonicalHeaders.String(), signedHeaders, sha256HexBytes(body),
+	}, "\n")
 
 	credentialScope := date + "/" + region + "/" + service + "/request"
 	stringToSign := strings.Join([]string{

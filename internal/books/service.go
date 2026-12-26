@@ -45,6 +45,11 @@ type ChapterContent struct {
 // rows are committed in a single transaction. Any failure cleans up the files
 // it created, so a corrupt epub leaves no partial rows and no orphaned files.
 func Import(db *sql.DB, epubPath, dataDir string) (int64, error) {
+	return ImportWithDictionary(db, db, epubPath, dataDir)
+}
+
+// ImportWithDictionary stores the book in db and reads word levels from dictionary.
+func ImportWithDictionary(db, dictionary *sql.DB, epubPath, dataDir string) (int64, error) {
 	book, err := epub.Parse(epubPath)
 	if err != nil {
 		return 0, err
@@ -54,7 +59,7 @@ func Import(db *sql.DB, epubPath, dataDir string) (int64, error) {
 	}
 
 	level := func(word string) string {
-		if wi, ok := ecdict.Lookup(db, word); ok {
+		if wi, ok := ecdict.Lookup(dictionary, word); ok {
 			return strings.Join(wi.Levels, " ")
 		}
 		return ""
@@ -186,6 +191,7 @@ func Chapter(db *sql.DB, bookID int64, idx int) (ChapterContent, error) {
 	if err != nil {
 		return ChapterContent{}, fmt.Errorf("query chapter %d: %w", idx, err)
 	}
+	c.HTML = chapterImageURLs(c.HTML, bookID, idx)
 	return c, nil
 }
 

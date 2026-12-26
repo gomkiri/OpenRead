@@ -4,6 +4,7 @@ import type { WordInfo } from '../api/types'
 import { LEVELS } from '../lib/levels'
 
 const props = defineProps<{ word: string; info: WordInfo | null; loading: boolean; error: string | null }>()
+const emit = defineEmits<{ translate: [] }>()
 
 function definitionLines(value = '') {
   return value.split(/\r?\n|\\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
@@ -43,6 +44,7 @@ const levels = computed(() => LEVELS.filter(({ tag }) => props.info?.levels.incl
         </li>
       </ul>
     </template>
+    <button type="button" @click="emit('translate')">翻译整句</button>
   </article>
 </template>
 
@@ -55,4 +57,15 @@ li { margin: 4px 0; }
 .part-of-speech { color: var(--gh-fg-muted); font-style: italic; }
 .word-levels { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
 .level-dot { display: inline-block; width: 7px; height: 7px; margin-inline-end: 4px; border-radius: 50%; }
+button {
+  min-height: 44px;
+  margin-top: 8px;
+  padding: 0 12px;
+  border: 1px solid var(--gh-border);
+  border-radius: 6px;
+  color: var(--gh-accent);
+  background: var(--gh-bg);
+  font: inherit;
+  cursor: pointer;
+}
 </style>

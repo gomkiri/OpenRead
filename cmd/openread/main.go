@@ -3,11 +3,13 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -49,9 +51,22 @@ func main() {
 		}
 	}
 
+	dictionary := conn
+	if cfg.EcdictPath == "" {
+		bundled, err := openBundledDictionary()
+		if err != nil {
+			log.Fatalf("open bundled ECDICT: %v", err)
+		}
+		if bundled != nil {
+			defer bundled.Close()
+			dictionary = bundled
+			log.Print("using bundled ECDICT")
+		}
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           httpapi.New(cfg, conn),
+		Handler:           httpapi.NewWithDictionary(cfg, conn, dictionary),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -71,4 +86,20 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Printf("shutdown: %v", err)
 	}
+}
+
+func openBundledDictionary() (*sql.DB, error) {
+	const relativePath = "dictionary/ecdict.db"
+	executable, err := os.Executable()
+	if err == nil {
+		dictionary, err := ecdict.OpenPrepared(filepath.Join(filepath.Dir(executable), relativePath))
+		if !errors.Is(err, os.ErrNotExist) {
+			return dictionary, err
+		}
+	}
+	dictionary, err := ecdict.OpenPrepared(relativePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return dictionary, err
 }

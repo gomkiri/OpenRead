@@ -113,6 +113,21 @@ describe('ReaderView', () => {
     expect(wrapper.get('[aria-label="词义"]').text()).toContain('词典未收录')
   })
 
+  it('offers sentence translation from the word sheet when the local dictionary is empty', async () => {
+    vi.spyOn(api, 'lookup').mockRejectedValue(new ApiError(404, 'dictionary not loaded'))
+    const translate = vi.spyOn(api, 'translate').mockResolvedValue({ translation: '开始。' })
+    const { wrapper } = await mountReader()
+    vi.useFakeTimers()
+    await wrapper.get('[data-w="Start"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(250)
+    const sheet = wrapper.get('[aria-label="词义"]')
+    expect(sheet.text()).toContain('本地词典尚未导入')
+    await sheet.get('button').trigger('click')
+    await flushPromises()
+    expect(translate).toHaveBeenCalledExactlyOnceWith('Start.')
+    expect(wrapper.get('[aria-label="句子翻译"]').text()).toContain('开始。')
+  })
+
   it('cancels lookup on double click and waits until requested to explain', async () => {
     const lookup = vi.spyOn(api, 'lookup')
     const translate = vi.spyOn(api, 'translate').mockResolvedValue({ translation: '开始。' })

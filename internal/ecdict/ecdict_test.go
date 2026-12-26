@@ -49,6 +49,8 @@ func newECDict(t *testing.T) string {
 		{"acknowledge", "ək'nɒlɪdʒ", "v. 承认；确认", "gk cet4 cet6 zk oxford3000",
 			"p:acknowledges/d:acknowledged/i:acknowledging/3:acknowledges/r:/t:/s:acknowledgment"},
 		{"truth", "truːθ", "n. 真相", "gk", ""},
+		{"truths", "", "n. 真相（复数）", "", "0:truth/1:s"},
+		{"nearing", "", "v. 接近", "", "0:absent/1:i"},
 		{"analyze", "ˈænəlaɪz", "v. 分析", "cet4 ky", "p:analyzes/d:analyzed,analysed/i:analyzing"},
 		// Tagged only with levels parseLevels drops, so the stored levels
 		// string is empty.
@@ -157,6 +159,7 @@ func TestImportBuildsLemmaIndex(t *testing.T) {
 		"acknowledging":  "acknowledge",
 		"acknowledgment": "acknowledge",
 		"truth":          "truth",
+		"truths":         "truth",
 		"analyzed":       "analyze",
 		"analysed":       "analyze", // comma-separated exchange value
 		"analyzing":      "analyze",
@@ -169,6 +172,13 @@ func TestImportBuildsLemmaIndex(t *testing.T) {
 		if gotBase != wantBase {
 			t.Errorf("lemma_index[%q] = %q, want %q", surface, gotBase, wantBase)
 		}
+	}
+}
+
+func TestLookupFallsBackToHeadwordWhenOriginalIsMissing(t *testing.T) {
+	word, ok := ecdict.Lookup(importedFixture(t), "nearing")
+	if !ok || word.Word != "nearing" {
+		t.Fatalf("lookup returned %+v, ok = %t", word, ok)
 	}
 }
 

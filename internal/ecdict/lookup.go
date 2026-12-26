@@ -25,20 +25,15 @@ func Lookup(db *sql.DB, surface string) (WordInfo, bool) {
 		return WordInfo{}, false
 	}
 
-	var base string
-	if err := db.QueryRow(
-		`SELECT base FROM lemma_index WHERE surface = ?`, key,
-	).Scan(&base); err != nil {
-		return WordInfo{}, false
-	}
-
 	var (
 		wi     WordInfo
 		levels string
 	)
 	if err := db.QueryRow(
-		`SELECT word, phonetic, definition, translation, levels
-		 FROM words WHERE word = ?`, base,
+		`SELECT w.word, w.phonetic, w.definition, w.translation, w.levels
+		 FROM lemma_index AS l JOIN words AS w
+		   ON w.word = COALESCE((SELECT word FROM words WHERE word = l.base), l.surface)
+		 WHERE l.surface = ?`, key,
 	).Scan(&wi.Word, &wi.Phonetic, &wi.Definition, &wi.Translation, &levels); err != nil {
 		return WordInfo{}, false
 	}

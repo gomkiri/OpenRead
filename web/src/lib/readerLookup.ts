@@ -17,6 +17,11 @@ function message(cause: unknown, status: number, fallback: string, special: stri
   return cause instanceof ApiError && cause.status === status ? special : fallback
 }
 
+function dictionaryError(cause: unknown): string {
+  if (!(cause instanceof ApiError) || cause.status !== 404) return '查词失败，请重试。'
+  return cause.message === 'dictionary not loaded' ? '本地词典尚未导入。' : '词典未收录。'
+}
+
 function wordAt(event: Event): HTMLElement | null {
   const target = event.target
   if (!(target instanceof Element) || target.closest('a')) return null
@@ -80,7 +85,7 @@ export function useReaderLookup() {
     } catch (cause) {
       if (id === request) {
         error.value = kind === 'word'
-          ? message(cause, 404, '查词失败，请重试。', '词典未收录')
+          ? dictionaryError(cause)
           : message(cause, 409, '翻译失败，请重试。', '翻译服务尚未配置。')
       }
     } finally {
@@ -114,6 +119,10 @@ export function useReaderLookup() {
   function translate(span: HTMLElement) {
     window.getSelection()?.removeAllRanges()
     void open(span, 'sentence')
+  }
+
+  function translateSelected() {
+    if (selected.value) translate(selected.value)
   }
 
   function doubleClick(event: MouseEvent) {
@@ -156,6 +165,6 @@ export function useReaderLookup() {
 
   return {
     result, loading, error, explanation, explaining, explainError, pressing,
-    close, explain, click, doubleClick, pointerDown, pointerMove, pointerEnd, contextMenu,
+    close, explain, translateSelected, click, doubleClick, pointerDown, pointerMove, pointerEnd, contextMenu,
   }
 }

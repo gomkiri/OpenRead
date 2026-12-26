@@ -3,6 +3,8 @@ data/
 openread.db
 web/node_modules/
 web/dist/
+/dictionary/
+/dist/
 *.epub
 .DS_Store
 
