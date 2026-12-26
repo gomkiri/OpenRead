@@ -1784,6 +1784,8 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
   export interface LevelDef { tag: string; label: string; color: string }
   // 从易到难的完整链（规格 §2.2）。
   export const LEVELS: LevelDef[]
+  // 默认选中的等级（与后端 preferences.Default() 一致）。
+  export const DEFAULT_LEVEL = 'cet4'
   // 等级链上的序号（越小越简单）。
   export function levelIndex(tag: string): number
   // 选中 level 时应包含的所有等级（含自己）。
@@ -1828,6 +1830,12 @@ it('returns null for an empty data-l', () => {
 it('returns null for unknown tags', () => {
   expect(lowestLevel('zk oxford3000')).toBeNull()
 })
+it('falls back to the default level instead of underlining nothing', () => {
+  // An unknown level must never produce an empty include set: that would
+  // silently underline no word at all.
+  expect(includedLevels('banana').length).toBeGreaterThan(0)
+  expect(includedLevels('banana')).toEqual(includedLevels(DEFAULT_LEVEL))
+})
 ```
 
 `web/src/lib/annotate.test.ts`（用 `document.createElement` 造一段含 span 的 HTML）：
@@ -1869,7 +1877,9 @@ export function levelIndex(tag: string): number {
 
 export function includedLevels(level: string): string[] {
   const idx = levelIndex(level)
-  if (idx < 0) return []
+  // An unknown level must never yield an empty set: that would underline
+  // nothing at all, silently. Fall back to the default level instead.
+  if (idx < 0) return LEVELS.slice(0, levelIndex(DEFAULT_LEVEL) + 1).map((l) => l.tag)
   return LEVELS.slice(0, idx + 1).map((l) => l.tag)
 }
 
