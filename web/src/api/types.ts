@@ -9,6 +9,7 @@ export interface Progress { chapter_idx: number; sentence_idx: number; percent: 
 export interface WordInfo {
   word: string; phonetic: string; definition: string
   translation: string; levels: string[]
+  suffix_removed?: boolean
 }
 export interface Preferences {
   font_size: number; line_height: number; para_gap: number

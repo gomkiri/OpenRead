@@ -1114,6 +1114,55 @@ func TestLookupDistinguishesEmptyDictionaryFromUnknownWord(t *testing.T) {
 	}
 }
 
+func TestReaderLookupHandlesApostrophesAndPreservesLemmas(t *testing.T) {
+	base, appDB := testServer(t)
+	admin := adminClient(t, base)
+	if _, err := appDB.Exec(`
+		INSERT INTO words (word) VALUES
+			('painter'), ('it'), ('it''s'), ('he'), ('don''t'), ('rock’n’roll'), ('let''s'), ('acknowledge');
+		INSERT INTO lemma_index (surface, base) VALUES
+			('painter', 'painter'), ('it', 'it'), ('it''s', 'it''s'), ('he', 'he'),
+			('don''t', 'don''t'), ('rock’n’roll', 'rock’n’roll'), ('let''s', 'let''s'),
+			('acknowledging', 'acknowledge');`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		surface, word string
+		suffixRemoved bool
+	}{
+		{"Painter's", "painter", true},
+		{"painter’s", "painter", true},
+		{"it's", "it's", false},
+		{"It’s", "it's", false},
+		{"he's", "", false},
+		{"don’t", "don't", false},
+		{"rock'n'roll", "rock’n’roll", false},
+		{"let’s", "let's", false},
+		{"acknowledging", "acknowledge", false},
+	} {
+		t.Run(tc.surface, func(t *testing.T) {
+			resp, body := get(t, admin, base+"/api/lookup?word="+url.QueryEscape(tc.surface))
+			if tc.word == "" {
+				if resp.StatusCode != http.StatusNotFound || !strings.Contains(body, "word not found") {
+					t.Fatalf("expected a dictionary miss, got %d: %s", resp.StatusCode, body)
+				}
+				return
+			}
+			var entry struct {
+				Word          string `json:"word"`
+				SuffixRemoved *bool  `json:"suffix_removed"`
+			}
+			if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &entry) != nil {
+				t.Fatalf("expected a dictionary entry, got %d: %s", resp.StatusCode, body)
+			}
+			if entry.Word != tc.word || (entry.SuffixRemoved != nil) != tc.suffixRemoved ||
+				(entry.SuffixRemoved != nil && !*entry.SuffixRemoved) {
+				t.Fatalf("expected %q with suffix_removed=%v, got %s", tc.word, tc.suffixRemoved, body)
+			}
+		})
+	}
+}
+
 func TestBundledDictionaryServesLookupAndAnnotatesNewBooks(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "prepared words.db")
 	writable, err := db.Open(path)

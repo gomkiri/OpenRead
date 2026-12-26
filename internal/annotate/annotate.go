@@ -14,8 +14,9 @@ import (
 // textNode is one text node of the input HTML, carrying the byte offset of its
 // decoded text within the chapter-global concatenation used for tokenization.
 type textNode struct {
-	start   int
-	decoded string
+	start       int
+	decoded     string
+	startsBlock bool
 }
 
 // Annotate rewrites chapter HTML by wrapping every word token in a span that
@@ -26,10 +27,8 @@ type textNode struct {
 // are stripped; other structure is preserved while text-node content is
 // rewritten.
 //
-// The token/sentence structure is computed with a single Tokenize pass over
-// the concatenated decoded text of all text nodes in document order, so the
-// data-s sentence index is globally monotonic across the whole chapter even
-// when a sentence spans several text nodes.
+// Inline text nodes can share a sentence. Block boundaries end the sentence
+// even without punctuation, and data-s increases across the chapter.
 func Annotate(input string, level func(word string) string) (string, error) {
 	if level == nil {
 		level = func(string) string { return "" }
@@ -45,9 +44,35 @@ func Annotate(input string, level func(word string) string) (string, error) {
 		parts[i] = n.decoded
 	}
 	concat := strings.Join(parts, " ")
-	toks, sidx := Tokenize(concat)
+	toks, sidx := tokenizeBlocks(concat, nodes)
 
 	return rebuild(input, nodes, toks, sidx, level)
+}
+
+func tokenizeBlocks(text string, nodes []textNode) ([]Token, []int) {
+	var tokens []Token
+	var sentences []int
+	start, sentence := 0, 0
+	appendBlock := func(end int) {
+		blockTokens, blockSentences := Tokenize(text[start:end])
+		for i := range blockTokens {
+			blockTokens[i].Start += start
+			blockTokens[i].End += start
+			sentences = append(sentences, sentence+blockSentences[i])
+		}
+		tokens = append(tokens, blockTokens...)
+		if len(blockSentences) > 0 {
+			sentence += blockSentences[len(blockSentences)-1] + 1
+		}
+		start = end
+	}
+	for _, node := range nodes {
+		if node.startsBlock && node.start > start {
+			appendBlock(node.start)
+		}
+	}
+	appendBlock(len(text))
+	return tokens, sentences
 }
 
 // collectTextNodes walks the HTML once and returns, in document order, every
@@ -62,6 +87,7 @@ func collectTextNodes(input string) ([]textNode, error) {
 	var nodes []textNode
 	concatLen := 0
 	skip := 0
+	startsBlock := false
 	for {
 		switch z.Next() {
 		case xhtml.ErrorToken:
@@ -70,21 +96,44 @@ func collectTextNodes(input string) ([]textNode, error) {
 			}
 			return nil, z.Err()
 		case xhtml.StartTagToken:
-			if name, _ := z.TagName(); isSkippedTag(name) {
+			name, _ := z.TagName()
+			if isSkippedTag(name) {
 				skip++
+			} else if skip == 0 && isBlockTag(name) {
+				startsBlock = true
 			}
 		case xhtml.EndTagToken:
-			if name, _ := z.TagName(); isSkippedTag(name) && skip > 0 {
+			name, _ := z.TagName()
+			if isSkippedTag(name) && skip > 0 {
 				skip--
+			} else if skip == 0 && isBlockTag(name) {
+				startsBlock = true
+			}
+		case xhtml.SelfClosingTagToken:
+			if name, _ := z.TagName(); skip == 0 && isBlockTag(name) {
+				startsBlock = true
 			}
 		case xhtml.TextToken:
 			if skip == 0 {
 				t := string(z.Text())
-				nodes = append(nodes, textNode{start: concatLen, decoded: t})
+				nodes = append(nodes, textNode{start: concatLen, decoded: t, startsBlock: startsBlock})
 				concatLen += len(t) + 1 // +1 for the inter-node separator
+				startsBlock = false
 			}
 		}
 	}
+}
+
+// Keep these boundaries aligned with the reader's sentence extraction.
+func isBlockTag(name []byte) bool {
+	switch string(name) {
+	case "address", "article", "aside", "blockquote", "dd", "details", "div", "dl", "dt",
+		"fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6",
+		"header", "hgroup", "hr", "li", "main", "nav", "ol", "p", "pre", "section", "summary",
+		"table", "td", "th", "tr", "ul":
+		return true
+	}
+	return false
 }
 
 // rebuild walks the HTML a second time and re-emits the sanitized structure

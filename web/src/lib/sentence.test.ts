@@ -10,13 +10,22 @@ describe('sentenceOf', () => {
     expect(sentenceOf(chapter.querySelector<HTMLElement>('em span')!)).toBe('Fish & chips!')
   })
 
-  it('keeps trailing punctuation when the last sentence spans several blocks', () => {
+  it('stays in the selected paragraph when saved paragraphs share a sentence index', () => {
     const chapter = document.createElement('article')
     chapter.setAttribute('data-chapter', '')
     chapter.innerHTML = `<p><span data-s="2">First</span> </p>
       <p><em><span data-s="2">last</span></em>!</p><p>…</p>`
-    const sentence = sentenceOf(chapter.querySelector<HTMLElement>('em span')!)
-    expect(sentence.replace(/\s+/g, ' ')).toBe('First last!')
+    expect(sentenceOf(chapter.querySelector<HTMLElement>('p span')!)).toBe('First')
+    expect(sentenceOf(chapter.querySelector<HTMLElement>('em span')!)).toBe('last!')
+  })
+
+  it('treats a nested block as a boundary for text in its parent block', () => {
+    const chapter = document.createElement('article')
+    chapter.innerHTML = `<div><span data-s="0">Before</span>:
+      <p><span data-s="0">Inside</span></p>
+      “<span data-s="0">After</span>!”</div>`
+    const words = [...chapter.querySelectorAll<HTMLElement>('span')]
+    expect(words.map(sentenceOf)).toEqual(['Before:', 'Inside', '“After!”'])
   })
 
   it('handles a final word that is the last child of the block', () => {

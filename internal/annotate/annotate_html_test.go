@@ -135,20 +135,19 @@ func TestAnnotateDoesNotWrapPunctuation(t *testing.T) {
 }
 
 func TestAnnotateSeparateBlocks(t *testing.T) {
-	// Adjacent block text nodes must not merge into one word; the global pass
-	// separates them so each stays its own token.
-	out, err := annotate.Annotate("<p>Hello</p><p>World</p>", func(string) string { return "" })
+	out, err := annotate.Annotate("<p>Hello <em>there</em></p>\n<p>Dr. Smith. Next\nline</p>"+
+		"<ul><li>first item</li><li>second item</li></ul>", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `<span data-w="Hello"`) {
-		t.Fatalf("Hello not wrapped: %s", out)
-	}
-	if !strings.Contains(out, `<span data-w="World"`) {
-		t.Fatalf("World not wrapped: %s", out)
-	}
-	if strings.Contains(out, `data-w="HelloWorld"`) {
-		t.Fatalf("block text nodes merged into one word: %s", out)
+	for _, tc := range []struct{ word, sentence string }{
+		{"Hello", "0"}, {"there", "0"},
+		{"Dr", "1"}, {"Smith", "1"}, {"Next", "2"}, {"line", "2"},
+		{"first", "3"}, {"second", "4"},
+	} {
+		if got := dataS(out, tc.word); got != tc.sentence {
+			t.Errorf("%s data-s = %q, want %s", tc.word, got, tc.sentence)
+		}
 	}
 }
 

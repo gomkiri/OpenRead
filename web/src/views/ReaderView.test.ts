@@ -101,31 +101,132 @@ describe('ReaderView', () => {
     expect(api.putPreferences).toHaveBeenCalledWith({ theme: 'dark' })
   })
 
-  it('waits 250ms to look up a single click and handles unknown words', async () => {
+  it('waits 250ms before lookup and automatically translates the complete unknown word', async () => {
     const lookup = vi.spyOn(api, 'lookup').mockRejectedValue(new ApiError(404, 'word not found'))
+    let resolveTranslation!: (value: { translation: string }) => void
+    const translate = vi.spyOn(api, 'translate').mockReturnValue(
+      new Promise((resolve) => { resolveTranslation = resolve }),
+    )
+    vi.mocked(api.chapter).mockResolvedValueOnce({
+      ...firstChapter,
+      html: '<p><span data-w="painter’s" data-s="0">painter’s</span> brush.</p>',
+    })
     const { wrapper } = await mountReader()
     vi.useFakeTimers()
-    await wrapper.get('[data-w="Start"]').trigger('click')
+    await wrapper.get('[data-w="painter’s"]').trigger('click')
     await vi.advanceTimersByTimeAsync(249)
     expect(lookup).not.toHaveBeenCalled()
+    expect(translate).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
-    expect(lookup).toHaveBeenCalledExactlyOnceWith('Start')
-    expect(wrapper.get('[aria-label="词义"]').text()).toContain('词典未收录')
+    expect(lookup).toHaveBeenCalledExactlyOnceWith('painter’s')
+    expect(translate).toHaveBeenCalledExactlyOnceWith('painter’s')
+    const sheet = wrapper.get('[aria-label="词义"]')
+    expect(sheet.text()).toContain('正在机器翻译')
+    expect(sheet.text()).toContain('词典未收录')
+    resolveTranslation({ translation: '油漆工的' })
+    await flushPromises()
+    expect(sheet.get('[aria-label="机器翻译"]').text()).toContain('油漆工的')
   })
 
-  it('offers sentence translation from the word sheet when the local dictionary is empty', async () => {
+  it('tries machine translation when the dictionary is empty and still offers sentence translation', async () => {
     vi.spyOn(api, 'lookup').mockRejectedValue(new ApiError(404, 'dictionary not loaded'))
-    const translate = vi.spyOn(api, 'translate').mockResolvedValue({ translation: '开始。' })
+    const translate = vi.spyOn(api, 'translate')
+      .mockRejectedValueOnce(new ApiError(409, 'translation not configured'))
+      .mockResolvedValueOnce({ translation: '开始。' })
     const { wrapper } = await mountReader()
     vi.useFakeTimers()
     await wrapper.get('[data-w="Start"]').trigger('click')
     await vi.advanceTimersByTimeAsync(250)
     const sheet = wrapper.get('[aria-label="词义"]')
     expect(sheet.text()).toContain('本地词典尚未导入')
+    expect(sheet.text()).toContain('翻译服务尚未配置')
     await sheet.get('button').trigger('click')
     await flushPromises()
-    expect(translate).toHaveBeenCalledExactlyOnceWith('Start.')
+    expect(translate.mock.calls).toEqual([['Start'], ['Start.']])
     expect(wrapper.get('[aria-label="句子翻译"]').text()).toContain('开始。')
+  })
+
+  it.each([
+    { code: 404, reason: 'word not found', result: 'empty', expected: '机器翻译未返回结果。' },
+    { code: 404, reason: 'word not found', result: 'failed', expected: '机器翻译失败，请重试。' },
+    { code: 500, reason: 'read dictionary failed', result: 'unused', expected: '查词失败，请重试。' },
+  ])('shows $expected for the lookup and translation outcome', async ({ code, reason, result, expected }) => {
+    vi.spyOn(api, 'lookup').mockRejectedValue(new ApiError(code, reason))
+    const translate = vi.spyOn(api, 'translate')
+    if (result === 'empty') translate.mockResolvedValue({ translation: '  ' })
+    if (result === 'failed') translate.mockRejectedValue(new ApiError(502, 'translation failed'))
+    const { wrapper } = await mountReader()
+    vi.useFakeTimers()
+    await wrapper.get('[data-w="Start"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(250)
+    expect(wrapper.get('[aria-label="词义"]').text()).toContain(expected)
+    expect(translate).toHaveBeenCalledTimes(code === 404 ? 1 : 0)
+  })
+
+  it('ignores late word translation after switching to sentence translation', async () => {
+    vi.spyOn(api, 'lookup').mockRejectedValue(new ApiError(404, 'word not found'))
+    let resolveWord!: (value: { translation: string }) => void
+    const translate = vi.spyOn(api, 'translate')
+      .mockReturnValueOnce(new Promise((resolve) => { resolveWord = resolve }))
+      .mockResolvedValueOnce({ translation: '开始。' })
+    const { wrapper } = await mountReader()
+    vi.useFakeTimers()
+    await wrapper.get('[data-w="Start"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(250)
+    await wrapper.get('[aria-label="词义"] button').trigger('click')
+    await flushPromises()
+    resolveWord({ translation: '开端' })
+    await flushPromises()
+    expect(translate.mock.calls).toEqual([['Start'], ['Start.']])
+    const sheet = wrapper.get('[aria-label="句子翻译"]')
+    expect(sheet.text()).toContain('开始。')
+    expect(sheet.text()).not.toContain('开端')
+  })
+
+  it('keeps English definitions collapsed for each lookup and uses glossary entries locally', async () => {
+    vi.spyOn(api, 'lookup')
+      .mockResolvedValueOnce({
+        word: 'acknowledge', phonetic: "әk'nɒlidʒ", definition: 'v. admit', translation: '承认', levels: [],
+      })
+      .mockResolvedValueOnce({
+        word: 'painter', phonetic: '/ˈpeɪntər/', definition: 'n. an artist', translation: '画家', levels: [],
+        suffix_removed: true,
+      })
+    const translate = vi.spyOn(api, 'translate')
+    vi.mocked(api.chapter).mockResolvedValueOnce({
+      ...firstChapter,
+      html: '<p><span data-s="0" data-w="acknowledging">acknowledging</span> '
+        + '<span data-s="0" data-w="painter’s">painter’s</span></p>',
+    })
+    const { wrapper } = await mountReader()
+    vi.useFakeTimers()
+    await wrapper.get('[data-w="acknowledging"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(250)
+    let sheet = wrapper.get('[aria-label="词义"]')
+    expect(sheet.get('h2').text()).toBe('acknowledging')
+    expect(sheet.get('.word-meta').text()).toContain('原形 acknowledge')
+    expect(sheet.get('.word-meta').text()).toContain("/әk'nɒlidʒ/")
+    expect(sheet.get('[aria-label="中文翻译"]').text()).toContain('承认')
+    const button = sheet.get('button[aria-expanded]')
+    expect(button.attributes('aria-expanded')).toBe('false')
+    await button.trigger('click')
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(sheet.get('[aria-label="英文释义"]').text()).toContain('admit')
+    expect(sheet.get('[aria-label="英文释义"]').attributes('style')).not.toContain('display: none')
+    await button.trigger('click')
+    expect(sheet.get('[aria-label="英文释义"]').attributes('style')).toContain('display: none')
+    await button.trigger('click')
+
+    await wrapper.get('.bottom-sheet').trigger('cancel')
+    await wrapper.get('[data-w="painter’s"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(250)
+    sheet = wrapper.get('[aria-label="词义"]')
+    expect(sheet.get('h2').text()).toBe('painter’s')
+    expect(sheet.get('.word-meta').text()).toContain('词典词条 painter')
+    expect(sheet.get('.word-meta').text()).toContain('/ˈpeɪntər/')
+    expect(sheet.get('.word-meta').text()).not.toContain('//')
+    expect(sheet.get('button[aria-expanded]').attributes('aria-expanded')).toBe('false')
+    expect(translate).not.toHaveBeenCalled()
   })
 
   it('cancels lookup on double click and waits until requested to explain', async () => {
@@ -153,6 +254,20 @@ describe('ReaderView', () => {
     await sheet.trigger('click')
     await flushPromises()
     expect(sheet.attributes('open')).toBeUndefined()
+  })
+
+  it('translates only the selected paragraph even if an old sentence index spans paragraphs', async () => {
+    vi.mocked(api.chapter).mockResolvedValueOnce({
+      ...firstChapter,
+      html: '<p><span data-s="0" data-w="Before">Before</span></p>\n'
+        + '<p><span data-s="0" data-w="After">After</span> <em><span data-s="0" data-w="dark">dark</span></em></p>',
+    })
+    const translate = vi.spyOn(api, 'translate').mockResolvedValue({ translation: '天黑后' })
+    const { wrapper } = await mountReader()
+    await wrapper.get('[data-w="dark"]').trigger('dblclick')
+    await flushPromises()
+    expect(translate).toHaveBeenCalledExactlyOnceWith('After dark')
+    expect(wrapper.get('[aria-label="句子翻译"] .sentence').text()).toBe('After dark')
   })
 
   it('opens the saved chapter and scrolls to the saved sentence', async () => {

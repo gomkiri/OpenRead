@@ -37,7 +37,10 @@ const readerStyle = computed(() => ({
   '--reader-page-width': `${displayedPrefs.value.page_width}em`,
 }))
 const lookup = useReaderLookup()
-const { result, loading: lookingUp, error: lookupError, explanation, explaining, explainError, pressing } = lookup
+const {
+  result, loading: lookingUp, error: lookupError, wordTranslation, wordTranslationError,
+  explanation, explaining, explainError, pressing,
+} = lookup
 
 const sentenceCounts = new Map<number, number>()
 let words: HTMLElement[] = []
@@ -321,10 +324,13 @@ onBeforeUnmount(() => {
     <BottomSheet :open="result !== null" :expanded="explaining || !!explanation" @close="lookup.close">
       <WordSheet
         v-if="result?.kind === 'word'"
+        :key="result.word"
         :word="result.word"
         :info="result.info"
         :loading="lookingUp"
         :error="lookupError"
+        :machine-translation="wordTranslation"
+        :machine-error="wordTranslationError"
         @translate="lookup.translateSelected"
       />
       <TranslateSheet

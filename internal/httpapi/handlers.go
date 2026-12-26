@@ -68,11 +68,12 @@ type userDTO struct {
 }
 
 type wordDTO struct {
-	Word        string   `json:"word"`
-	Phonetic    string   `json:"phonetic"`
-	Definition  string   `json:"definition"`
-	Translation string   `json:"translation"`
-	Levels      []string `json:"levels"`
+	Word          string   `json:"word"`
+	Phonetic      string   `json:"phonetic"`
+	Definition    string   `json:"definition"`
+	Translation   string   `json:"translation"`
+	Levels        []string `json:"levels"`
+	SuffixRemoved bool     `json:"suffix_removed,omitempty"`
 }
 
 type progressDTO struct {
@@ -545,8 +546,12 @@ func (s *server) handleLookup(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireUser(w, r); !ok {
 		return
 	}
-	wi, ok := ecdict.Lookup(s.dictionary, r.URL.Query().Get("word"))
-	if !ok {
+	wi, err := ecdict.LookupReader(r.Context(), s.dictionary, r.URL.Query().Get("word"))
+	if err != nil {
+		if err != sql.ErrNoRows {
+			writeError(w, http.StatusInternalServerError, "read dictionary failed")
+			return
+		}
 		var loaded bool
 		if err := s.dictionary.QueryRowContext(r.Context(), "SELECT EXISTS (SELECT 1 FROM words)").Scan(&loaded); err != nil {
 			writeError(w, http.StatusInternalServerError, "read dictionary failed")
@@ -560,11 +565,12 @@ func (s *server) handleLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, wordDTO{
-		Word:        wi.Word,
-		Phonetic:    wi.Phonetic,
-		Definition:  wi.Definition,
-		Translation: wi.Translation,
-		Levels:      wi.Levels,
+		Word:          wi.Word,
+		Phonetic:      wi.Phonetic,
+		Definition:    wi.Definition,
+		Translation:   wi.Translation,
+		Levels:        wi.Levels,
+		SuffixRemoved: wi.SuffixRemoved,
 	})
 }
 
