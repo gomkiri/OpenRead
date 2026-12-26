@@ -1734,20 +1734,47 @@ defineProps<{ percent: number }>()
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  font-family: var(--font-ui);
   background: var(--gh-canvas);
   color: var(--gh-fg);
 }
 ```
 
-另外定义两个字体变量（Global Constraints 的字体规则）：
+**完整的变量清单（必须全部定义，且语义如下）**——Task 8 的登录页已经在用其中几个，名字对不上会导致那些页面没样式：
+
 ```css
 :root {
+  /* 表面与背景 */
+  --gh-bg: #ffffff;          /* 卡片、面板、输入框等"表面" */
+  --gh-canvas: #f6f8fa;      /* 页面底色、内嵌区域（错误框、进度条槽） */
+  --gh-border: #d0d7de;      /* 卡片/输入框边框 */
+  --gh-border-muted: #e4e8ed;/* 分隔线 */
+  --gh-sel: #b6d7ff;         /* 选中文字填充 */
+  --gh-accent: #0969da;
+  --gh-accent-muted: #ddf4ff;
+  --gh-danger: #cf222e;      /* 错误文字与边框 */
+
+  /* 文字 */
+  --gh-fg: #1f2328;
+  --gh-fg-muted: #656d76;
+  --gh-fg-subtle: #8c959f;
+
+  /* 词汇等级颜色（规格 §2.2） */
+  --gh-green: #1a7f37;       /* 高中 */
+  --gh-blue: #0969da;        /* 四级 */
+  --gh-orange: #bc4c00;      /* 六级 */
+  --gh-purple: #8250df;      /* 考研 */
+  --gh-teal: #1b7c83;        /* 托福 */
+  --gh-pink: #bf3989;        /* 雅思 */
+  --gh-fg: #1f2328;          /* GRE —— 黑 */
+
+  /* 字体 */
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
   --font-reading: Charter, Georgia, "Times New Roman", serif;
 }
 ```
-正文字体由 Task 11 的 `.reader-body` 用 `var(--font-reading)`。
+
+**语义约定**：`--gh-bg` 是"表面"（白），`--gh-canvas` 是"页面底色/内嵌区"（灰）。登录页是**灰底上的白卡片**——卡片用 `--gh-bg`，页面用 `--gh-canvas`。
 
 同时在 `web/src/router.ts` 的 `routes` 数组里加上书架路由（Task 8 只注册了 login/setup）：
 ```ts
@@ -2171,8 +2198,8 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 ### Task 12: 阅读偏好（字号/行距/主题/页宽）
 
 **Files:**
-- Create: `web/src/stores/prefs.ts`、`web/src/components/PrefsPanel.vue`、`web/src/styles.css`
-- Modify: `web/src/views/ReaderView.vue`（接上 store）、`web/src/main.ts`
+- Create: `web/src/stores/prefs.ts`、`web/src/components/PrefsPanel.vue`
+- Modify: `web/src/views/ReaderView.vue`（接上 store）、`web/src/styles.css`（补深色/米黄两套变量）
 - Test: `web/src/stores/prefs.test.ts`
 
 **Interfaces:**
