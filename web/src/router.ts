@@ -1,6 +1,25 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import type { NavigationGuard } from 'vue-router'
+import { useAuthStore } from './stores/auth'
 
 export const router = createRouter({
   history: createWebHistory(),
-  routes: [],
+  routes: [
+    { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
+    { path: '/setup', name: 'setup', component: () => import('./views/SetupView.vue'), meta: { public: true } },
+  ],
 })
+
+export const authGuard: NavigationGuard = async (to) => {
+  const auth = useAuthStore()
+  if (!auth.checked) await auth.bootstrap()
+
+  if (auth.needsSetup && to.name !== 'setup') return { name: 'setup' }
+  if (to.meta.public) return true
+  const user = auth.user
+  if (!user) return { name: 'login' }
+  if (to.meta.admin && user.role !== 'admin') return { name: 'library' }
+  return true
+}
+
+router.beforeEach(authGuard)
