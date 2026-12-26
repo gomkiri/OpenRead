@@ -2,6 +2,13 @@ import { createRouter, createWebHistory } from 'vue-router'
 import type { NavigationGuard } from 'vue-router'
 import { useAuthStore } from './stores/auth'
 
+declare module 'vue-router' {
+  interface RouteMeta {
+    public?: boolean
+    admin?: boolean
+  }
+}
+
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -15,6 +22,7 @@ export const authGuard: NavigationGuard = async (to) => {
   if (!auth.checked) await auth.bootstrap()
 
   if (auth.needsSetup && to.name !== 'setup') return { name: 'setup' }
+  if (!auth.needsSetup && to.name === 'setup') return { name: 'login' }
   if (to.meta.public) return true
   const user = auth.user
   if (!user) return { name: 'login' }

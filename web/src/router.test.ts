@@ -104,6 +104,15 @@ describe('router guard', () => {
     wrapper.unmount()
   })
 
+  it('redirects /setup to /login once setup is complete', async () => {
+    mockLoggedOut()
+    const router = makeRouter()
+
+    await router.push('/setup')
+
+    expect(router.currentRoute.value.name).toBe('login')
+  })
+
   it('allows a logged-in reader into the library route', async () => {
     mockLoggedIn(reader)
     const libraryMounted = vi.fn()
@@ -156,6 +165,20 @@ describe('router guard', () => {
     await router.push('/')
     await router.push('/settings')
     await router.push('/users')
+
+    expect(setupStatus).toHaveBeenCalledTimes(1)
+    expect(me).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the app usable and bootstraps once when setup-status fails', async () => {
+    const setupStatus = vi.spyOn(api, 'setupStatus').mockRejectedValue(new ApiError(500, 'check setup status failed'))
+    const me = vi.spyOn(api, 'me').mockRejectedValue(new ApiError(401, 'unauthorized'))
+    const router = makeRouter()
+
+    await router.push('/')
+    expect(router.currentRoute.value.name).toBe('login')
+    await router.push('/settings')
+    expect(router.currentRoute.value.name).toBe('login')
 
     expect(setupStatus).toHaveBeenCalledTimes(1)
     expect(me).toHaveBeenCalledTimes(1)

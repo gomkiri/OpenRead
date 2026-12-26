@@ -84,6 +84,33 @@ describe('LoginView', () => {
     wrapper.unmount()
   })
 
+  it('disables submit while a request is in flight and ignores a second submit', async () => {
+    let resolveLogin!: (value: { ok: boolean }) => void
+    const login = vi.spyOn(api, 'login').mockImplementation(
+      () => new Promise((resolve) => { resolveLogin = resolve }),
+    )
+    vi.spyOn(api, 'me').mockResolvedValue(admin)
+    const wrapper = mount(LoginView, { global: { plugins: [pinia, router] } })
+
+    await wrapper.find('#username').setValue('admin')
+    await wrapper.find('#password').setValue('secret')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    const button = wrapper.find('button[type="submit"]')
+    expect(button.attributes('disabled')).toBeDefined()
+    await wrapper.find('form').trigger('submit')
+    expect(login).toHaveBeenCalledTimes(1)
+
+    resolveLogin({ ok: true })
+    await flushPromises()
+
+    expect(login).toHaveBeenCalledTimes(1)
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(router.currentRoute.value.path).toBe('/')
+    wrapper.unmount()
+  })
+
   it('does not render a create-admin link', () => {
     const wrapper = mount(LoginView, { global: { plugins: [pinia, router] } })
     expect(wrapper.text()).not.toContain('创建管理员')

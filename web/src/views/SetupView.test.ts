@@ -74,6 +74,34 @@ describe('SetupView', () => {
     wrapper.unmount()
   })
 
+  it('disables submit while a request is in flight and ignores a second submit', async () => {
+    let resolveSetup!: (value: { ok: boolean }) => void
+    const setup = vi.spyOn(api, 'setup').mockImplementation(
+      () => new Promise((resolve) => { resolveSetup = resolve }),
+    )
+    vi.spyOn(api, 'me').mockResolvedValue(admin)
+    const wrapper = mount(SetupView, { global: { plugins: [pinia, router] } })
+
+    await wrapper.find('#username').setValue('admin')
+    await wrapper.find('#password').setValue('secret')
+    await wrapper.find('#confirm-password').setValue('secret')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    const button = wrapper.find('button[type="submit"]')
+    expect(button.attributes('disabled')).toBeDefined()
+    await wrapper.find('form').trigger('submit')
+    expect(setup).toHaveBeenCalledTimes(1)
+
+    resolveSetup({ ok: true })
+    await flushPromises()
+
+    expect(setup).toHaveBeenCalledTimes(1)
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(router.currentRoute.value.path).toBe('/')
+    wrapper.unmount()
+  })
+
   it('shows the backend error message when setup fails', async () => {
     vi.spyOn(api, 'setup').mockRejectedValue(new ApiError(409, 'admin already exists'))
     const push = vi.spyOn(router, 'push')

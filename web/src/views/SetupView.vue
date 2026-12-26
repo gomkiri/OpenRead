@@ -87,7 +87,7 @@ async function submit() {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: var(--gh-canvas-subtle);
+  background: var(--gh-canvas);
   font-family: var(--font-ui);
 }
 
@@ -95,7 +95,7 @@ async function submit() {
   width: 100%;
   max-width: 340px;
   padding: 24px;
-  background: var(--gh-canvas);
+  background: var(--gh-bg);
   border: 1px solid var(--gh-border);
   border-radius: 6px;
 }
@@ -132,7 +132,7 @@ async function submit() {
   font-family: var(--font-ui);
   font-size: 16px;
   color: var(--gh-fg);
-  background: var(--gh-canvas);
+  background: var(--gh-bg);
   border: 1px solid var(--gh-border);
   border-radius: 6px;
 }
@@ -148,7 +148,7 @@ async function submit() {
   padding: 8px 12px;
   font-size: 14px;
   color: var(--gh-danger);
-  background: var(--gh-canvas-subtle);
+  background: var(--gh-canvas);
   border: 1px solid var(--gh-danger);
   border-radius: 6px;
 }
@@ -160,7 +160,7 @@ button {
   font-family: var(--font-ui);
   font-size: 14px;
   font-weight: 600;
-  color: var(--gh-canvas);
+  color: var(--gh-bg);
   background: var(--gh-accent);
   border: 1px solid transparent;
   border-radius: 6px;

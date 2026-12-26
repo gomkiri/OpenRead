@@ -50,6 +50,23 @@ describe('auth store', () => {
     expect(store.checked).toBe(true)
   })
 
+  it('bootstrap still completes and stays usable when setup-status fails', async () => {
+    vi.spyOn(api, 'setupStatus').mockRejectedValue(new ApiError(500, 'check setup status failed'))
+    vi.spyOn(api, 'me').mockRejectedValue(new ApiError(401, 'unauthorized'))
+    await store.bootstrap()
+    expect(store.checked).toBe(true)
+    expect(store.needsSetup).toBe(false)
+    expect(store.user).toBeNull()
+  })
+
+  it('bootstrap recovers a valid session when setup-status fails', async () => {
+    vi.spyOn(api, 'setupStatus').mockRejectedValue(new ApiError(500, 'check setup status failed'))
+    vi.spyOn(api, 'me').mockResolvedValue(admin)
+    await store.bootstrap()
+    expect(store.checked).toBe(true)
+    expect(store.user).toEqual(admin)
+  })
+
   it('login stores the user', async () => {
     const login = vi.spyOn(api, 'login').mockResolvedValue({ ok: true })
     vi.spyOn(api, 'me').mockResolvedValue(admin)
@@ -75,6 +92,18 @@ describe('auth store', () => {
     expect(setup).toHaveBeenCalledWith('admin', 'secret')
     expect(store.user).toEqual(admin)
     expect(store.needsSetup).toBe(false)
+  })
+
+  it('setup clears needsSetup before /me so a /me failure cannot wedge the guard', async () => {
+    vi.spyOn(api, 'setup').mockResolvedValue({ ok: true })
+    vi.spyOn(api, 'me').mockRejectedValue(new ApiError(500, 'me failed'))
+    store.needsSetup = true
+    await expect(store.setup('admin', 'secret')).rejects.toMatchObject({
+      status: 500,
+      message: 'me failed',
+    })
+    expect(store.needsSetup).toBe(false)
+    expect(store.user).toBeNull()
   })
 
   it('logout clears the user', async () => {

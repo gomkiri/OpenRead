@@ -34,8 +34,11 @@ export const useAuthStore = defineStore('auth', {
     },
     async setup(username: string, password: string) {
       await api.setup(username, password)
-      this.user = await api.me()
+      // The account now exists and the session cookie is set. Clear the flag
+      // before /me so a failed /me call cannot leave the guard forcing /setup
+      // (retrying setup would then get 409 forever until a reload).
       this.needsSetup = false
+      this.user = await api.me()
     },
     async logout() {
       try { await api.logout() } catch { /* ignore */ }
