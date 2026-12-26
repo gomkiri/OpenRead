@@ -24,6 +24,7 @@
 - **测试包命名用外部测试包**：Go 一律 `package foo_test`（现有 `internal/auth`、`internal/books` 等全是这个约定）。
 - **JSON 字段名一律 snake_case**（`font_size`、`chapter_idx`…），与现有 DTO 一致。
 - **API Key 永不下发前端**：`GET /api/admin/settings` 只返回掩码 `••••••••`+末 4 位；`PUT` 不回显任何值。前端代码里**不得**出现任何读取完整 Key 的路径。
+- **后端返回的数组字段永远是数组，不是 `null`**。Go 里 `nil []string` 会序列化成 `null`，与前端的 `string[]` 类型不符，前端一 `.map()` 就崩。后端凡是可能为空的数组字段，都要保证序列化为 `[]`（例如 `ecdict.Lookup` 要无条件 `wi.Levels = strings.Fields(levels)`）。
 - **角色只有两级**：`admin` / `reader`。`reader` 不得看到任何管理入口，**服务端必须拒绝**（前端隐藏只是体验，不是安全）。
 - **正文 HTML 只用 `v-html` 渲染**，不得拼接 HTML 字符串，不得 `innerHTML +=`。
 - **前端配色一律 CSS 变量**，值取自规格 §2.1 / §2.2 的表，**不得**写死字面色值；不得引入 UI 组件库或 CSS 框架。
@@ -1219,7 +1220,8 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
     }
     export interface Preferences {
       font_size: number; line_height: number; para_gap: number
-      page_width: number; theme: 'light' | 'sepia' | 'dark'; level: string
+      page_width: number; theme: 'light' | 'sepia' | 'dark'
+      level: 'gk' | 'cet4' | 'cet6' | 'ky' | 'toefl' | 'ielts' | 'gre'
     }
     export interface Explanation { structure: string; collocations: string }
     ```
@@ -1247,7 +1249,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
       getSettings: () => request<Record<string, string>>('GET', '/api/admin/settings'),
       putSettings: (patch: Record<string, string | null>) => request<{ ok: boolean }>('PUT', '/api/admin/settings', patch),
       listUsers: () => request<User[]>('GET', '/api/admin/users'),
-      createUser: (username: string, password: string, role: string) => request<{ ok: boolean }>('POST', '/api/admin/users', { username, password, role }),
+      createUser: (username: string, password: string, role: 'admin' | 'reader') => request<{ ok: boolean }>('POST', '/api/admin/users', { username, password, role }),
       deleteUser: (id: number) => request<{ ok: boolean }>('DELETE', `/api/admin/users/${id}`),
     }
     ```
