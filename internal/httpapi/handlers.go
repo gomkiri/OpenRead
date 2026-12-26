@@ -571,7 +571,7 @@ func (s *server) handleExplain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "explanation failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"explanation": result})
+	writeJSON(w, http.StatusOK, result)
 }
 
 // --- admin settings ---

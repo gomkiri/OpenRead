@@ -87,8 +87,8 @@ func TestExplainHitsDeepSeekAndCaches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Explain: %v", err)
 	}
-	if got != "这是一个主谓宾结构。" {
-		t.Errorf("Explain = %q, want %q", got, "这是一个主谓宾结构。")
+	if got.Structure != "这是一个主谓宾结构。" || got.Collocations != "" {
+		t.Errorf("Explain = %+v, want Structure %q and empty Collocations", got, "这是一个主谓宾结构。")
 	}
 	if atomic.LoadInt64(&calls) != 1 {
 		t.Errorf("upstream calls after first Explain = %d, want 1", atomic.LoadInt64(&calls))
@@ -98,8 +98,8 @@ func TestExplainHitsDeepSeekAndCaches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Explain (cached): %v", err)
 	}
-	if got != "这是一个主谓宾结构。" {
-		t.Errorf("cached Explain = %q, want %q", got, "这是一个主谓宾结构。")
+	if got.Structure != "这是一个主谓宾结构。" || got.Collocations != "" {
+		t.Errorf("cached Explain = %+v, want Structure %q and empty Collocations", got, "这是一个主谓宾结构。")
 	}
 	if atomic.LoadInt64(&calls) != 1 {
 		t.Errorf("upstream calls after cached Explain = %d, want 1", atomic.LoadInt64(&calls))
@@ -133,11 +133,120 @@ func TestExplainBlankSentence(t *testing.T) {
 		if err != nil {
 			t.Errorf("Explain(%q): %v", s, err)
 		}
-		if got != "" {
-			t.Errorf("Explain(%q) = %q, want empty", s, got)
+		if got.Structure != "" || got.Collocations != "" {
+			t.Errorf("Explain(%q) = %+v, want empty", s, got)
 		}
 	}
 	if atomic.LoadInt64(&calls) != 0 {
 		t.Errorf("upstream calls for blank sentences = %d, want 0", atomic.LoadInt64(&calls))
+	}
+}
+
+// newFakeDeepSeek starts a fake DeepSeek endpoint that replies with content
+// and counts requests in calls.
+func newFakeDeepSeek(t *testing.T, content string, calls *int64) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": content}},
+			},
+		})
+	}))
+	oldBaseURL := ai.BaseURL
+	ai.BaseURL = srv.URL
+	t.Cleanup(func() {
+		ai.BaseURL = oldBaseURL
+		srv.Close()
+	})
+}
+
+func TestExplainSplitsMarkedResponse(t *testing.T) {
+	var calls int64
+	newFakeDeepSeek(t, "【结构】这是主语从句。\n【搭配】in possession of 占有", &calls)
+	appDB := newAppDB(t)
+
+	got, err := ai.Explain(context.Background(), appDB, "sk-test", "What he said is true.")
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if got.Structure != "这是主语从句。" {
+		t.Errorf("Structure = %q, want %q", got.Structure, "这是主语从句。")
+	}
+	if got.Collocations != "in possession of 占有" {
+		t.Errorf("Collocations = %q, want %q", got.Collocations, "in possession of 占有")
+	}
+	if atomic.LoadInt64(&calls) != 1 {
+		t.Errorf("upstream calls = %d, want 1", atomic.LoadInt64(&calls))
+	}
+}
+
+func TestExplainUnmarkedResponseGoesToStructure(t *testing.T) {
+	var calls int64
+	newFakeDeepSeek(t, "这是一段没有标记的解释。", &calls)
+	appDB := newAppDB(t)
+
+	got, err := ai.Explain(context.Background(), appDB, "sk-test", "The book is on the desk.")
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if got.Structure != "这是一段没有标记的解释。" {
+		t.Errorf("Structure = %q, want %q", got.Structure, "这是一段没有标记的解释。")
+	}
+	if got.Collocations != "" {
+		t.Errorf("Collocations = %q, want empty", got.Collocations)
+	}
+}
+
+func TestExplainOnlyStructureMarker(t *testing.T) {
+	var calls int64
+	newFakeDeepSeek(t, "【结构】只有结构。", &calls)
+	appDB := newAppDB(t)
+
+	got, err := ai.Explain(context.Background(), appDB, "sk-test", "He runs.")
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if got.Structure != "只有结构。" {
+		t.Errorf("Structure = %q, want %q", got.Structure, "只有结构。")
+	}
+	if got.Collocations != "" {
+		t.Errorf("Collocations = %q, want empty", got.Collocations)
+	}
+}
+
+func TestExplainCachedResultIsSplit(t *testing.T) {
+	var calls int64
+	const raw = "【结构】这是主语从句。\n【搭配】in possession of 占有"
+	newFakeDeepSeek(t, raw, &calls)
+	appDB := newAppDB(t)
+
+	first, err := ai.Explain(context.Background(), appDB, "sk-test", "What he said is true.")
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if atomic.LoadInt64(&calls) != 1 {
+		t.Fatalf("upstream calls after first Explain = %d, want 1", atomic.LoadInt64(&calls))
+	}
+
+	second, err := ai.Explain(context.Background(), appDB, "sk-test", "What he said is true.")
+	if err != nil {
+		t.Fatalf("Explain (cached): %v", err)
+	}
+	if atomic.LoadInt64(&calls) != 1 {
+		t.Errorf("upstream calls after cached Explain = %d, want 1", atomic.LoadInt64(&calls))
+	}
+	if second != first {
+		t.Errorf("cached Explain = %+v, want %+v", second, first)
+	}
+
+	var cached string
+	if err := appDB.QueryRow(`SELECT value FROM cache WHERE kind = 'ai'`).Scan(&cached); err != nil {
+		t.Fatalf("read cache row: %v", err)
+	}
+	if cached != raw {
+		t.Errorf("cache value = %q, want raw response %q", cached, raw)
 	}
 }

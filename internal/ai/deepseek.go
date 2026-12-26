@@ -34,8 +34,12 @@ var Model = "deepseek-flash"
 var httpClient = &http.Client{Timeout: 60 * time.Second}
 
 // systemPrompt instructs the model to explain the sentence's structure and
-// fixed collocations, in Chinese, concisely.
-const systemPrompt = "你是一名英语语法老师。请用中文简要解释下面英文句子的句子结构和固定搭配。要求：输出中文，保持简洁，不要翻译整句。"
+// fixed collocations, in Chinese, using the section markers splitExplanation
+// parses.
+const systemPrompt = "你是一名英语语法老师。请用中文解释下面英文句子的句子结构和固定搭配。\n" +
+	"严格按以下格式输出，不要有多余内容：\n" +
+	"【结构】<句子结构讲解>\n" +
+	"【搭配】<固定搭配讲解>"
 
 type chatMessage struct {
 	Role    string `json:"role"`
@@ -55,32 +59,69 @@ type chatResponse struct {
 	} `json:"choices"`
 }
 
-// Explain returns a Chinese grammar explanation of sentence, consulting the
-// cache before calling DeepSeek. A blank sentence returns "" without any
-// upstream call or cache write.
-func Explain(ctx context.Context, db *sql.DB, key, sentence string) (string, error) {
+// Explanation is a grammar explanation split into its two parts. When the
+// model does not use the section markers, everything lands in Structure and
+// Collocations is empty.
+type Explanation struct {
+	Structure    string `json:"structure"`
+	Collocations string `json:"collocations"`
+}
+
+// Explain returns the Chinese grammar explanation of sentence, consulting
+// the cache before calling DeepSeek. A blank sentence returns an empty
+// Explanation without any upstream call or cache write. The cache stores the
+// model's raw response (with section markers); splitting happens on every
+// read so changing the split rules does not invalidate existing entries.
+func Explain(ctx context.Context, db *sql.DB, key, sentence string) (Explanation, error) {
 	if key == "" {
-		return "", ErrNotConfigured
+		return Explanation{}, ErrNotConfigured
 	}
 	if blank(sentence) {
-		return "", nil
+		return Explanation{}, nil
 	}
 
 	cacheKey := sha256Hex(sentence)
 	if cached, ok, err := cacheGet(db, "ai", cacheKey); err != nil {
-		return "", err
+		return Explanation{}, err
 	} else if ok {
-		return cached, nil
+		return splitExplanation(cached), nil
 	}
 
-	result, err := callDeepSeek(ctx, key, sentence)
+	raw, err := callDeepSeek(ctx, key, sentence)
 	if err != nil {
-		return "", err
+		return Explanation{}, err
 	}
 	// Best-effort cache write: a transient DB failure must not discard a paid
 	// explanation (or invite a re-bill retry), so ignore the error.
-	cachePut(db, "ai", cacheKey, result)
-	return result, nil
+	cachePut(db, "ai", cacheKey, raw)
+	return splitExplanation(raw), nil
+}
+
+// Section markers the model is asked to emit.
+const (
+	structureMarker    = "【结构】"
+	collocationsMarker = "【搭配】"
+)
+
+// splitExplanation splits a raw model response into its two sections. A
+// response without markers is returned entirely as Structure; a response with
+// only one marker leaves the other section empty.
+func splitExplanation(raw string) Explanation {
+	sIdx := strings.Index(raw, structureMarker)
+	cIdx := strings.Index(raw, collocationsMarker)
+	if sIdx < 0 && cIdx < 0 {
+		return Explanation{Structure: strings.TrimSpace(raw)}
+	}
+	if sIdx < 0 {
+		return Explanation{Collocations: strings.TrimSpace(raw[cIdx+len(collocationsMarker):])}
+	}
+	if cIdx <= sIdx {
+		return Explanation{Structure: strings.TrimSpace(raw[sIdx+len(structureMarker):])}
+	}
+	return Explanation{
+		Structure:    strings.TrimSpace(raw[sIdx+len(structureMarker) : cIdx]),
+		Collocations: strings.TrimSpace(raw[cIdx+len(collocationsMarker):]),
+	}
 }
 
 func callDeepSeek(ctx context.Context, key, sentence string) (string, error) {
