@@ -1721,7 +1721,7 @@ defineProps<{ percent: number }>()
 </template>
 
 <style scoped>
-.progress-track { height: 4px; background: var(--gh-border-muted); border-radius: 2px; overflow: hidden; }
+.progress-track { height: 4px; background: var(--gh-canvas); border-radius: 2px; overflow: hidden; }
 .progress-fill { height: 4px; background: var(--gh-green); border-radius: 2px; }
 </style>
 ```
@@ -1991,6 +1991,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 
 **Files:**
 - Create: `web/src/views/ReaderView.vue`、`web/src/components/ChapterList.vue`、`web/src/components/TopBar.vue`、`web/src/lib/sentence.ts`
+- Modify: `web/src/views/LibraryView.vue`（让书卡片可点击进阅读器）
 - Test: `web/src/views/ReaderView.test.ts`
 
 **Interfaces:**
@@ -2176,6 +2177,11 @@ function bookPercent(): number {
 ```ts
 { path: '/book/:id', name: 'reader', component: () => import('./views/ReaderView.vue') },
 ```
+
+**同时让书架卡片能点进阅读器**（这一步和路由注册必须同时做，否则卡片链接指向不存在的路由）：
+- `LibraryView.vue` 里每张书卡片用 `<RouterLink :to="{ name: 'reader', params: { id: book.id } }">` 包住**书名和封面**（或整张卡片，但**管理员的「删除」按钮必须在 RouterLink 之外**，否则点删除会跳转）。
+- 删除按钮用 `@click.stop` 阻止事件冒泡。
+- 卡片本身保持 `<article>`/`<div>` 结构，RouterLink 只包可点击部分，这样样式里的省略号、进度条对齐不受影响。
 
 - [ ] **Step 6: 运行测试与类型检查**
 
