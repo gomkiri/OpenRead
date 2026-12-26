@@ -1,0 +1,37 @@
+:root {
+  /* 表面与背景 */
+  --gh-bg: #ffffff;          /* 卡片、面板、输入框等"表面" */
+  --gh-canvas: #f6f8fa;      /* 页面底色、内嵌区域（错误框、进度条槽） */
+  --gh-border: #d0d7de;      /* 卡片/输入框边框 */
+  --gh-border-muted: #e4e8ed;/* 分隔线 */
+  --gh-sel: #b6d7ff;         /* 选中文字填充 */
+  --gh-accent: #0969da;
+  --gh-accent-muted: #ddf4ff;
+  --gh-danger: #cf222e;      /* 错误文字与边框 */
+
+  /* 文字 */
+  --gh-fg: #1f2328;
+  --gh-fg-muted: #656d76;
+  --gh-fg-subtle: #8c959f;
+
+  /* 词汇等级颜色（规格 §2.2） */
+  --gh-green: #1a7f37;       /* 高中 */
+  --gh-blue: #0969da;        /* 四级 */
+  --gh-orange: #bc4c00;      /* 六级 */
+  --gh-purple: #8250df;      /* 考研 */
+  --gh-teal: #1b7c83;        /* 托福 */
+  --gh-pink: #bf3989;        /* 雅思 */
+  /* GRE —— 黑，复用 --gh-fg (#1f2328) */
+
+  /* 字体 */
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  --font-reading: Charter, Georgia, "Times New Roman", serif;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: var(--font-ui);
+  background: var(--gh-canvas);
+  color: var(--gh-fg);
+}
