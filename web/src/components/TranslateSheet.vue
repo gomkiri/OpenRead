@@ -9,8 +9,9 @@ defineProps<{
   error: string | null
   explaining: boolean
   explainError: string | null
+  explicitOnline?: boolean
 }>()
-const emit = defineEmits<{ explain: [] }>()
+const emit = defineEmits<{ explain: []; translate: [] }>()
 </script>
 
 <template>
@@ -20,6 +21,7 @@ const emit = defineEmits<{ explain: [] }>()
     <p v-if="loading" role="status">正在翻译…</p>
     <p v-else-if="error" role="status">{{ error }}</p>
     <p v-else>{{ translation }}</p>
+    <button v-if="explicitOnline && !translation" type="button" :disabled="loading" @click="emit('translate')">在线翻译</button>
     <button v-if="!explanation" type="button" :disabled="explaining" @click="emit('explain')">
       {{ explaining ? '正在精讲…' : 'AI 精讲' }}
     </button>

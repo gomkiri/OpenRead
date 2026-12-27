@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"openread/internal/ai"
 	"openread/internal/config"
@@ -22,6 +23,8 @@ type server struct {
 	cfg        config.Config
 	db         *sql.DB
 	dictionary *sql.DB
+	local      *localConfig
+	prefsMu    sync.Mutex
 }
 
 // New builds the full HTTP handler: every /api route, /healthz, and the SPA
@@ -51,6 +54,22 @@ func NewWithDictionary(cfg config.Config, db, dictionary *sql.DB) http.Handler {
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/auth/me", s.handleMe)
 
+	s.registerReading(mux)
+
+	mux.HandleFunc("GET /api/admin/settings", s.handleGetSettings)
+	mux.HandleFunc("PUT /api/admin/settings", s.handlePutSettings)
+	mux.HandleFunc("GET /api/admin/users", s.handleListUsers)
+	mux.HandleFunc("POST /api/admin/users", s.handleCreateUser)
+	mux.HandleFunc("DELETE /api/admin/users/{id}", s.handleDeleteUser)
+
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+
+	mux.HandleFunc("/", s.handleSPA)
+
+	return s.authMiddleware(mux)
+}
+
+func (s *server) registerReading(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/books", s.handleListBooks)
 	mux.HandleFunc("POST /api/books/import", s.handleImportBook)
 	mux.HandleFunc("DELETE /api/books/{id}", s.handleDeleteBook)
@@ -67,18 +86,6 @@ func NewWithDictionary(cfg config.Config, db, dictionary *sql.DB) http.Handler {
 	mux.HandleFunc("GET /api/lookup", s.handleLookup)
 	mux.HandleFunc("POST /api/translate", s.handleTranslate)
 	mux.HandleFunc("POST /api/explain", s.handleExplain)
-
-	mux.HandleFunc("GET /api/admin/settings", s.handleGetSettings)
-	mux.HandleFunc("PUT /api/admin/settings", s.handlePutSettings)
-	mux.HandleFunc("GET /api/admin/users", s.handleListUsers)
-	mux.HandleFunc("POST /api/admin/users", s.handleCreateUser)
-	mux.HandleFunc("DELETE /api/admin/users/{id}", s.handleDeleteUser)
-
-	mux.HandleFunc("GET /healthz", s.handleHealthz)
-
-	mux.HandleFunc("/", s.handleSPA)
-
-	return s.authMiddleware(mux)
 }
 
 func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {

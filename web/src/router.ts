@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { NavigationGuard } from 'vue-router'
 import { useAuthStore } from './stores/auth'
+import { readingRoutes, settingsRoute } from './readingRoutes'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -12,9 +13,8 @@ declare module 'vue-router' {
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', name: 'library', component: () => import('./views/LibraryView.vue') },
-    { path: '/book/:id', name: 'reader', component: () => import('./views/ReaderView.vue') },
-    { path: '/settings', name: 'settings', component: () => import('./views/SettingsView.vue'), meta: { admin: true } },
+    ...readingRoutes,
+    { ...settingsRoute, meta: { admin: true } },
     { path: '/users', name: 'users', component: () => import('./views/UsersView.vue'), meta: { admin: true } },
     { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
     { path: '/setup', name: 'setup', component: () => import('./views/SetupView.vue'), meta: { public: true } },

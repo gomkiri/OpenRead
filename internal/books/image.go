@@ -9,8 +9,16 @@ import (
 )
 
 func ChapterImage(db *sql.DB, id int64, chapter int, source string) ([]byte, string, error) {
+	return ChapterImageIn(db, "", id, chapter, source)
+}
+
+func ChapterImageIn(db *sql.DB, root string, id int64, chapter int, source string) ([]byte, string, error) {
 	var file string
 	if err := db.QueryRow("SELECT file_path FROM books WHERE id = ?", id).Scan(&file); err != nil {
+		return nil, "", err
+	}
+	file, err := resolvePath(root, file)
+	if err != nil {
 		return nil, "", err
 	}
 	return epub.Image(file, chapter, source)

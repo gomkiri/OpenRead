@@ -28,7 +28,7 @@ function wordAt(event: Event): HTMLElement | null {
   return target.closest<HTMLElement>('span[data-w]')
 }
 
-export function useReaderLookup() {
+export function useReaderLookup(explicitOnline = false) {
   const result = ref<Lookup | null>(null)
   const selected = shallowRef<HTMLElement | null>(null)
   const loading = ref(false)
@@ -95,7 +95,7 @@ export function useReaderLookup() {
       if (kind === 'word') {
         const info = await api.lookup(word)
         if (id === request) result.value = { kind, word, info }
-      } else {
+      } else if (!explicitOnline) {
         const { translation } = await api.translate(sentence)
         if (id === request) result.value = { kind, sentence, translation }
       }
@@ -103,13 +103,34 @@ export function useReaderLookup() {
       if (id !== request) return
       if (kind === 'word') {
         error.value = dictionaryError(cause)
-        if (cause instanceof ApiError && cause.status === 404
+        if (!explicitOnline && cause instanceof ApiError && cause.status === 404
           && (cause.message === 'word not found' || cause.message === 'dictionary not loaded')) {
           await translateMissingWord(word, id)
         }
       } else {
         error.value = message(cause, 409, '翻译失败，请重试。', '翻译服务尚未配置。')
       }
+    } finally {
+      if (id === request) loading.value = false
+    }
+  }
+
+  async function translateCurrent() {
+    const current = result.value
+    if (!current || loading.value) return
+    const id = request
+    loading.value = true
+    try {
+      if (current.kind === 'word') {
+        wordTranslationError.value = null
+        await translateMissingWord(current.word, id)
+      } else {
+        error.value = null
+        const { translation } = await api.translate(current.sentence)
+        if (id === request) result.value = { ...current, translation }
+      }
+    } catch (cause) {
+      if (id === request) error.value = message(cause, 409, '翻译失败，请重试。', '翻译服务尚未配置。')
     } finally {
       if (id === request) loading.value = false
     }
@@ -187,6 +208,6 @@ export function useReaderLookup() {
 
   return {
     result, loading, error, wordTranslation, wordTranslationError, explanation, explaining, explainError, pressing,
-    close, explain, translateSelected, click, doubleClick, pointerDown, pointerMove, pointerEnd, contextMenu,
+    close, explain, translateCurrent, translateSelected, click, doubleClick, pointerDown, pointerMove, pointerEnd, contextMenu,
   }
 }

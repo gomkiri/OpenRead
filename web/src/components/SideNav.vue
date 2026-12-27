@@ -2,19 +2,31 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { isAndroid } from '../platform'
 
 defineProps<{ admin: boolean }>()
 const emit = defineEmits<{ close: []; navigate: [name: string]; logout: [] }>()
-const auth = useAuthStore()
+const auth = isAndroid ? null : useAuthStore()
 const router = useRouter()
 const dialog = ref<HTMLDialogElement | null>(null)
 const signingOut = ref(false)
 
-onMounted(() => dialog.value?.showModal())
-onBeforeUnmount(() => dialog.value?.close())
+function closeOnBack(event: Event) {
+  event.preventDefault()
+  emit('close')
+}
+
+onMounted(() => {
+  dialog.value?.showModal()
+  if (isAndroid) window.addEventListener('openread-back', closeOnBack)
+})
+onBeforeUnmount(() => {
+  if (isAndroid) window.removeEventListener('openread-back', closeOnBack)
+  dialog.value?.close()
+})
 
 async function logout() {
-  if (signingOut.value) return
+  if (!auth || signingOut.value) return
   signingOut.value = true
   try {
     await auth.logout()
@@ -43,13 +55,16 @@ async function logout() {
       <nav aria-label="全局导航">
         <h3>阅读</h3>
         <RouterLink :to="{ name: 'library' }" @click="emit('navigate', 'library')">书架</RouterLink>
-        <template v-if="admin">
+        <template v-if="isAndroid">
+          <RouterLink :to="{ name: 'settings' }" @click="emit('navigate', 'settings')">设置</RouterLink>
+        </template>
+        <template v-else-if="admin">
           <h3>管理</h3>
           <RouterLink :to="{ name: 'settings' }" @click="emit('navigate', 'settings')">设置</RouterLink>
           <RouterLink :to="{ name: 'users' }" @click="emit('navigate', 'users')">账号管理</RouterLink>
         </template>
       </nav>
-      <footer v-if="auth.user">
+      <footer v-if="auth?.user">
         <div>
           <strong>{{ auth.user.username }}</strong>
           <p>{{ auth.user.role === 'admin' ? '管理员' : '读者' }}</p>

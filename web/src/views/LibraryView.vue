@@ -5,13 +5,15 @@ import { api } from '../api/client'
 import type { BookMeta } from '../api/types'
 import ProgressBar from '../components/ProgressBar.vue'
 import SideNav from '../components/SideNav.vue'
+import LocalCover from '../components/LocalCover.vue'
 import { useAuthStore } from '../stores/auth'
 import { useLibraryStore } from '../stores/library'
+import { isAndroid } from '../platform'
 
-const auth = useAuthStore()
+const auth = isAndroid ? null : useAuthStore()
 const library = useLibraryStore()
 
-const isAdmin = computed(() => auth.user?.role === 'admin')
+const canManageBooks = computed(() => isAndroid || auth?.user?.role === 'admin')
 const fileInput = ref<HTMLInputElement | null>(null)
 const failedCovers = ref<Set<number>>(new Set())
 const importing = ref(false)
@@ -80,7 +82,7 @@ async function onFileChange(event: Event) {
 async function confirmDelete(book: BookMeta) {
   if (deletingId.value !== null) return
   const confirmed = window.confirm(
-    `删除《${book.title}》？\n这会移除导入的 epub 和所有读者的阅读进度，且无法恢复。`,
+    `删除《${book.title}》？\n这会移除导入的 epub 和${isAndroid ? '本机' : '所有读者的'}阅读进度，且无法恢复。`,
   )
   if (!confirmed) return
   deletingId.value = book.id
@@ -97,7 +99,7 @@ async function confirmDelete(book: BookMeta) {
     <header class="library-header">
       <button type="button" class="menu-button" aria-label="打开导航" :aria-expanded="navOpen" @click="navOpen = true">☰</button>
       <h1 class="page-title">书架</h1>
-      <template v-if="isAdmin">
+      <template v-if="canManageBooks">
         <input
           ref="fileInput"
           class="file-input"
@@ -110,7 +112,7 @@ async function confirmDelete(book: BookMeta) {
         </button>
       </template>
     </header>
-    <SideNav v-if="navOpen" :admin="isAdmin" @close="navOpen = false" @navigate="navOpen = false" />
+    <SideNav v-if="navOpen" :admin="canManageBooks" @close="navOpen = false" @navigate="navOpen = false" />
 
     <p v-if="library.error" class="library-error" role="alert">{{ library.error }}</p>
     <p v-else-if="library.loading" class="library-status">加载中…</p>
@@ -124,8 +126,9 @@ async function confirmDelete(book: BookMeta) {
           :aria-label="book.title.trim() ? undefined : '打开书籍'"
         >
           <div class="book-cover">
+            <LocalCover v-if="isAndroid && showCover(book)" class="cover-img" :path="api.coverUrl(book.id)" @error="coverFailed(book.id)" />
             <img
-              v-if="showCover(book)"
+              v-else-if="showCover(book)"
               class="cover-img"
               :src="api.coverUrl(book.id)"
               alt=""
@@ -136,7 +139,7 @@ async function confirmDelete(book: BookMeta) {
           <h2 class="book-title" :title="book.title">{{ book.title }}</h2>
         </RouterLink>
         <button
-          v-if="isAdmin"
+          v-if="canManageBooks"
           type="button"
           class="delete-button"
           :disabled="deletingId === book.id"

@@ -1,0 +1,15 @@
+CREATE TABLE IF NOT EXISTS books (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL DEFAULT '',
+  cover_path TEXT NOT NULL DEFAULT '', file_path TEXT NOT NULL,
+  imported_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS chapters (
+  id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', html TEXT NOT NULL,
+  UNIQUE(book_id, idx)
+);
+CREATE TABLE IF NOT EXISTS cache (
+  kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (kind, key)
+);

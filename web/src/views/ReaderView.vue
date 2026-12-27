@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import { api } from '../api/client'
 import type { ChapterContent, ChapterMeta, Preferences, Progress } from '../api/types'
@@ -12,8 +12,10 @@ import TranslateSheet from '../components/TranslateSheet.vue'
 import WordSheet from '../components/WordSheet.vue'
 import { applyUnderlines } from '../lib/annotate'
 import { includedLevels } from '../lib/levels'
+import { localImage } from '../lib/localImage'
 import { useReaderLookup } from '../lib/readerLookup'
 import { usePrefsStore } from '../stores/prefs'
+import { isAndroid } from '../platform'
 
 const route = useRoute()
 const bookId = computed(() => Number(route.params.id))
@@ -40,7 +42,7 @@ const readerStyle = computed(() => ({
   '--reader-para-gap': `${displayedPrefs.value.para_gap}em`,
   '--reader-page-width': `${displayedPrefs.value.page_width}em`,
 }))
-const lookup = useReaderLookup()
+const lookup = useReaderLookup(isAndroid)
 const {
   result, loading: lookingUp, error: lookupError, wordTranslation, wordTranslationError,
   explanation, explaining, explainError, pressing,
@@ -55,6 +57,31 @@ let lastScrollTop = 0
 let saveTimer: number | undefined
 let saves = Promise.resolve()
 let lastPosition: Progress | null = null
+let imageRequests: AbortController | undefined
+const imageURLs: string[] = []
+
+function clearImages() {
+  imageRequests?.abort()
+  for (const url of imageURLs.splice(0)) URL.revokeObjectURL(url)
+}
+
+async function loadImages(body: HTMLElement) {
+  const pending = imageRequests = new AbortController()
+  for (const image of body.querySelectorAll<HTMLElement>('img[data-openread-image], image[data-openread-image]')) {
+    try {
+      const url = await localImage(image.dataset.openreadImage!, pending.signal)
+      if (pending.signal.aborted) {
+        URL.revokeObjectURL(url)
+        return
+      }
+      imageURLs.push(url)
+      image.setAttribute(image.namespaceURI === 'http://www.w3.org/2000/svg' ? 'href' : 'src', url)
+      if (image instanceof HTMLImageElement) await image.decode()
+    } catch {
+      if (pending.signal.aborted) return
+    }
+  }
+}
 
 function cancelScheduledSave() {
   window.clearTimeout(saveTimer)
@@ -152,8 +179,11 @@ async function loadChapter(index: number, restoreSentence = 0, saveOnLoad = fals
     cancelScheduledSave()
     lookup.close()
     closePanel()
+    if (isAndroid) clearImages()
     chapter.value = { ...content, index }
     await nextTick()
+    if (request !== requestId || !bodyEl.value || !scrollEl.value) return
+    if (isAndroid) await loadImages(bodyEl.value)
     if (request !== requestId || !bodyEl.value || !scrollEl.value) return
 
     applyUnderlines(bodyEl.value, included.value)
@@ -185,6 +215,7 @@ async function openBook(id: number) {
   const request = ++requestId
   activeBookId = id
   chapters.value = []
+  if (isAndroid) clearImages()
   chapter.value = null
   sentenceCounts.clear()
   words = []
@@ -308,7 +339,34 @@ onBeforeRouteLeave((to) => {
   if (to.name === 'library') return saves
 })
 
+function closeOnBack(event: Event) {
+  if (result.value) lookup.close()
+  else if (drawerOpen.value) drawerOpen.value = false
+  else if (panel.value) closePanel()
+  else return
+  event.preventDefault()
+}
+
+function saveWhenHidden(event: Event) {
+  if ((event.type === 'openread-background' || document.visibilityState === 'hidden') && saveTimer !== undefined) {
+    saveVisiblePosition()
+  }
+}
+
+onMounted(() => {
+  if (!isAndroid) return
+  window.addEventListener('openread-back', closeOnBack)
+  document.addEventListener('visibilitychange', saveWhenHidden)
+  document.addEventListener('openread-background', saveWhenHidden)
+})
+
 onBeforeUnmount(() => {
+  if (isAndroid) {
+    clearImages()
+    window.removeEventListener('openread-back', closeOnBack)
+    document.removeEventListener('visibilitychange', saveWhenHidden)
+    document.removeEventListener('openread-background', saveWhenHidden)
+  }
   if (saveTimer !== undefined) saveVisiblePosition()
   lookup.close()
   requestId++
@@ -391,7 +449,9 @@ onBeforeUnmount(() => {
         :error="lookupError"
         :machine-translation="wordTranslation"
         :machine-error="wordTranslationError"
+        :explicit-online="isAndroid"
         @translate="lookup.translateSelected"
+        @translate-word="lookup.translateCurrent"
       />
       <TranslateSheet
         v-else-if="result?.kind === 'sentence'"
@@ -402,7 +462,9 @@ onBeforeUnmount(() => {
         :error="lookupError"
         :explaining="explaining"
         :explain-error="explainError"
+        :explicit-online="isAndroid"
         @explain="lookup.explain"
+        @translate="lookup.translateCurrent"
       />
     </BottomSheet>
   </div>

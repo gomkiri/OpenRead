@@ -1,3 +1,4 @@
+import { isAndroid } from '../platform'
 import type {
   BookMeta,
   ChapterContent,
@@ -38,7 +39,7 @@ export async function request<T>(method: string, path: string, body?: Body): Pro
     init.body = JSON.stringify(body)
   }
 
-  const res = await fetch(path, init)
+  const res = await fetchAPI(path, init)
   if (res.status === 401 && onUnauthorized) onUnauthorized()
 
   const text = await res.text()
@@ -56,6 +57,21 @@ export async function request<T>(method: string, path: string, body?: Body): Pro
   }
   return parsed as T
 }
+
+export function fetchAPI(path: string, init: RequestInit = {}) {
+  if (!isAndroid) return fetch(path, init)
+
+  const target = new URL(path, window.location.origin)
+  const token = window.__openReadApiToken
+  if (!token || target.origin !== window.location.origin || !target.pathname.startsWith('/api/')) {
+    return Promise.reject(new Error('Invalid local API request'))
+  }
+  const headers = new Headers(init.headers)
+  headers.set('X-OpenRead-Token', token)
+  return fetch(target.href, { ...init, headers, credentials: 'omit', redirect: 'error' })
+}
+
+const settingsPath = isAndroid ? '/api/settings' : '/api/admin/settings'
 
 export const api = {
   setupStatus: () => request<{ needs_setup: boolean }>('GET', '/api/auth/setup-status'),
@@ -76,8 +92,8 @@ export const api = {
   explain: (sentence: string) => request<Explanation>('POST', '/api/explain', { sentence }),
   getPreferences: () => request<Preferences>('GET', '/api/preferences'),
   putPreferences: (patch: Partial<Preferences>) => request<Preferences>('PUT', '/api/preferences', patch),
-  getSettings: () => request<Record<string, string>>('GET', '/api/admin/settings'),
-  putSettings: (patch: Record<string, string | null>) => request<{ ok: boolean }>('PUT', '/api/admin/settings', patch),
+  getSettings: () => request<Record<string, string>>('GET', settingsPath),
+  putSettings: (patch: Record<string, string | null>) => request<{ ok: boolean }>('PUT', settingsPath, patch),
   listUsers: () => request<User[]>('GET', '/api/admin/users'),
   createUser: (username: string, password: string, role: 'admin' | 'reader') => request<{ ok: boolean }>('POST', '/api/admin/users', { username, password, role }),
   deleteUser: (id: number) => request<{ ok: boolean }>('DELETE', `/api/admin/users/${id}`),

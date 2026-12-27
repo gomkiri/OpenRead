@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"strconv"
 	"strings"
@@ -212,7 +214,7 @@ func (s *server) handleMe(w http.ResponseWriter, r *http.Request) {
 // --- books ---
 
 func (s *server) handleListBooks(w http.ResponseWriter, r *http.Request) {
-	u, ok := requireUser(w, r)
+	userID, ok := s.reader(w, r)
 	if !ok {
 		return
 	}
@@ -226,7 +228,7 @@ func (s *server) handleListBooks(w http.ResponseWriter, r *http.Request) {
 		out[i] = bookMetaDTO{ID: m.ID, Title: m.Title, Author: m.Author, HasCover: m.HasCover}
 		// The progress of the caller, not of every user: the books package
 		// stays unaware of the progress package.
-		p, err := progress.Get(s.db, u.ID, m.ID)
+		p, err := s.getProgress(userID, m.ID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "read progress failed")
 			return
@@ -239,7 +241,11 @@ func (s *server) handleListBooks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleImportBook(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireAdmin(w, r); !ok {
+	if !s.manager(w, r) {
+		return
+	}
+	if s.local != nil {
+		s.importLocal(w, r)
 		return
 	}
 	file, _, err := r.FormFile("file")
@@ -276,7 +282,7 @@ func (s *server) handleImportBook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleDeleteBook(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireAdmin(w, r); !ok {
+	if !s.manager(w, r) {
 		return
 	}
 	id, err := pathID(r)
@@ -284,7 +290,7 @@ func (s *server) handleDeleteBook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid book id")
 		return
 	}
-	if err := books.Delete(s.db, id); err != nil {
+	if err := books.DeleteIn(s.db, s.bookRoot(), id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "book not found")
 			return
@@ -296,7 +302,7 @@ func (s *server) handleDeleteBook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleBookTOC(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireUser(w, r); !ok {
+	if _, ok := s.reader(w, r); !ok {
 		return
 	}
 	id, err := pathID(r)
@@ -321,7 +327,7 @@ func (s *server) handleBookTOC(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleChapter(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireUser(w, r); !ok {
+	if _, ok := s.reader(w, r); !ok {
 		return
 	}
 	id, err := pathID(r)
@@ -334,7 +340,7 @@ func (s *server) handleChapter(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid chapter index")
 		return
 	}
-	ch, err := books.Chapter(s.db, id, idx)
+	ch, err := books.ChapterIn(s.db, s.bookRoot(), id, idx)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "chapter not found")
@@ -347,7 +353,7 @@ func (s *server) handleChapter(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleCover(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireUser(w, r); !ok {
+	if _, ok := s.reader(w, r); !ok {
 		return
 	}
 	id, err := pathID(r)
@@ -355,7 +361,7 @@ func (s *server) handleCover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid book id")
 		return
 	}
-	data, err := books.Cover(s.db, id)
+	data, err := books.CoverIn(s.db, s.bookRoot(), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "book not found")
@@ -377,7 +383,7 @@ func (s *server) handleCover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleChapterImage(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireUser(w, r); !ok {
+	if _, ok := s.reader(w, r); !ok {
 		return
 	}
 	id, idErr := pathID(r)
@@ -386,7 +392,7 @@ func (s *server) handleChapterImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid book or chapter")
 		return
 	}
-	data, mediaType, err := books.ChapterImage(s.db, id, idx, r.URL.Query().Get("src"))
+	data, mediaType, err := books.ChapterImageIn(s.db, s.bookRoot(), id, idx, r.URL.Query().Get("src"))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) {
 			writeError(w, http.StatusNotFound, "image not found")
@@ -407,7 +413,7 @@ func writeImage(w http.ResponseWriter, data []byte, mediaType string) {
 }
 
 func (s *server) handleGetProgress(w http.ResponseWriter, r *http.Request) {
-	u, ok := requireUser(w, r)
+	userID, ok := s.reader(w, r)
 	if !ok {
 		return
 	}
@@ -416,7 +422,7 @@ func (s *server) handleGetProgress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid book id")
 		return
 	}
-	p, err := progress.Get(s.db, u.ID, id)
+	p, err := s.getProgress(userID, id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "read progress failed")
 		return
@@ -425,7 +431,7 @@ func (s *server) handleGetProgress(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handlePutProgress(w http.ResponseWriter, r *http.Request) {
-	u, ok := requireUser(w, r)
+	userID, ok := s.reader(w, r)
 	if !ok {
 		return
 	}
@@ -453,7 +459,7 @@ func (s *server) handlePutProgress(w http.ResponseWriter, r *http.Request) {
 		SentenceIdx: req.SentenceIdx,
 		Percent:     req.Percent,
 	}, len(toc))
-	if err := progress.Set(s.db, u.ID, id, p); err != nil {
+	if err := s.setProgress(userID, id, p); err != nil {
 		writeError(w, http.StatusInternalServerError, "save progress failed")
 		return
 	}
@@ -477,11 +483,11 @@ type preferencesPatch struct {
 // handleGetPreferences returns the caller's preferences. A user without a
 // stored row gets the defaults.
 func (s *server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
-	u, ok := requireUser(w, r)
+	userID, ok := s.reader(w, r)
 	if !ok {
 		return
 	}
-	p, err := preferences.Get(s.db, u.ID)
+	p, err := s.getPreferences(userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "read preferences failed")
 		return
@@ -493,16 +499,18 @@ func (s *server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
 // read first, the fields present in the body overwrite them, and the result is
 // stored.
 func (s *server) handlePutPreferences(w http.ResponseWriter, r *http.Request) {
-	u, ok := requireUser(w, r)
+	userID, ok := s.reader(w, r)
 	if !ok {
 		return
 	}
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
 	var patch preferencesPatch
 	if err := decodeJSON(w, r, &patch); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	p, err := preferences.Get(s.db, u.ID)
+	p, err := s.getPreferences(userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "read preferences failed")
 		return
@@ -525,7 +533,7 @@ func (s *server) handlePutPreferences(w http.ResponseWriter, r *http.Request) {
 	if patch.Level != nil {
 		p.Level = *patch.Level
 	}
-	if err := preferences.Set(s.db, u.ID, p); err != nil {
+	if err := s.setPreferences(userID, p); err != nil {
 		// The service validates the allowed sets and ranges. A rejected value
 		// must not poison the stored row, so report it as a bad request.
 		if errors.Is(err, preferences.ErrInvalidTheme) ||
@@ -543,7 +551,7 @@ func (s *server) handlePutPreferences(w http.ResponseWriter, r *http.Request) {
 // --- dictionary / translate / explain ---
 
 func (s *server) handleLookup(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireUser(w, r); !ok {
+	if _, ok := s.reader(w, r); !ok {
 		return
 	}
 	wi, err := ecdict.LookupReader(r.Context(), s.dictionary, r.URL.Query().Get("word"))
@@ -575,7 +583,7 @@ func (s *server) handleLookup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleTranslate(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireUser(w, r); !ok {
+	if _, ok := s.reader(w, r); !ok {
 		return
 	}
 	var req struct {
@@ -585,9 +593,17 @@ func (s *server) handleTranslate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	accessKey, _ := settings.Get(s.db, settings.KeyVolcAccess)
-	secretKey, _ := settings.Get(s.db, settings.KeyVolcSecret)
-	result, err := translate.Translate(r.Context(), s.db, accessKey, secretKey, req.Sentence)
+	keys := s.readSettings()
+	accessKey, secretKey := keys[settings.KeyVolcAccess], keys[settings.KeyVolcSecret]
+	ctx := r.Context()
+	if s.local != nil && s.local.ObserveRequests {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				log.Print("openread-acceptance: translation upstream request")
+			}
+		}})
+	}
+	result, err := translate.Translate(ctx, s.db, accessKey, secretKey, req.Sentence)
 	if err != nil {
 		if errors.Is(err, translate.ErrNotConfigured) {
 			writeError(w, http.StatusConflict, "translation not configured")
@@ -600,7 +616,7 @@ func (s *server) handleTranslate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleExplain(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireUser(w, r); !ok {
+	if _, ok := s.reader(w, r); !ok {
 		return
 	}
 	var req struct {
@@ -610,7 +626,7 @@ func (s *server) handleExplain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	key, _ := settings.Get(s.db, settings.KeyDeepSeek)
+	key := s.readSettings()[settings.KeyDeepSeek]
 	result, err := ai.Explain(r.Context(), s.db, key, req.Sentence)
 	if err != nil {
 		if errors.Is(err, ai.ErrNotConfigured) {
@@ -628,19 +644,19 @@ func (s *server) handleExplain(w http.ResponseWriter, r *http.Request) {
 var settingKeys = []string{settings.KeyDeepSeek, settings.KeyVolcAccess, settings.KeyVolcSecret}
 
 func (s *server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireAdmin(w, r); !ok {
+	if !s.manager(w, r) {
 		return
 	}
+	values := s.readSettings()
 	out := make(map[string]string, len(settingKeys))
 	for _, k := range settingKeys {
-		v, _ := settings.Get(s.db, k)
-		out[k] = maskSecret(v)
+		out[k] = maskSecret(values[k])
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireAdmin(w, r); !ok {
+	if !s.manager(w, r) {
 		return
 	}
 	// Every value is a pointer so an absent key can be told apart from one
@@ -649,6 +665,14 @@ func (s *server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var req map[string]*string
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if s.local != nil {
+		if err := s.local.updateSettings(req); err != nil {
+			writeError(w, http.StatusInternalServerError, "save setting failed")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
 	for _, k := range settingKeys {

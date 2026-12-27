@@ -5,9 +5,13 @@
 package books
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"openread/internal/annotate"
@@ -50,7 +54,21 @@ func Import(db *sql.DB, epubPath, dataDir string) (int64, error) {
 
 // ImportWithDictionary stores the book in db and reads word levels from dictionary.
 func ImportWithDictionary(db, dictionary *sql.DB, epubPath, dataDir string) (int64, error) {
-	book, err := epub.Parse(epubPath)
+	return importBook(context.Background(), db, dictionary, epubPath, dataDir, false)
+}
+
+func ImportLocal(ctx context.Context, db, dictionary *sql.DB, epubPath, dataDir string) (int64, error) {
+	return importBook(ctx, db, dictionary, epubPath, dataDir, true)
+}
+
+func importBook(ctx context.Context, db, dictionary *sql.DB, epubPath, dataDir string, local bool) (int64, error) {
+	var book *epub.Book
+	var err error
+	if local {
+		book, err = epub.ParseLocal(ctx, epubPath)
+	} else {
+		book, err = epub.Parse(epubPath)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -66,19 +84,32 @@ func ImportWithDictionary(db, dictionary *sql.DB, epubPath, dataDir string) (int
 	}
 
 	chapters := make([]ChapterContent, len(book.Chapters))
+	annotationBytes := 0
 	for i, ch := range book.Chapters {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		html, err := annotate.Annotate(ch.HTML, level)
 		if err != nil {
 			return 0, fmt.Errorf("annotate chapter %d: %w", i, err)
 		}
 		chapters[i] = ChapterContent{Title: ch.Title, HTML: html}
+		annotationBytes += len(html)
+		if local && annotationBytes > 64<<20 {
+			return 0, epub.ErrImportLimit
+		}
 	}
 
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return 0, fmt.Errorf("create data dir: %w", err)
 	}
 
-	filePath, err := writeTempFile(dataDir, "book-*.epub", epubPath)
+	var filePath string
+	if local {
+		filePath, err = moveStagedBook(dataDir, epubPath)
+	} else {
+		filePath, err = writeTempFile(dataDir, "book-*.epub", epubPath)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("store epub: %w", err)
 	}
@@ -92,16 +123,23 @@ func ImportWithDictionary(db, dictionary *sql.DB, epubPath, dataDir string) (int
 		}
 	}
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		cleanupFiles(filePath, coverPath)
 		return 0, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback()
 
+	storedFile, storedCover := filePath, coverPath
+	if local {
+		storedFile = filepath.Base(filePath)
+		if coverPath != "" {
+			storedCover = filepath.Base(coverPath)
+		}
+	}
 	res, err := tx.Exec(
 		`INSERT INTO books (title, author, cover_path, file_path) VALUES (?, ?, ?, ?)`,
-		book.Title, book.Author, coverPath, filePath,
+		book.Title, book.Author, storedCover, storedFile,
 	)
 	if err != nil {
 		cleanupFiles(filePath, coverPath)
@@ -184,6 +222,10 @@ func TOC(db *sql.DB, bookID int64) ([]ChapterMeta, error) {
 
 // Chapter returns the annotated HTML of chapter idx of bookID.
 func Chapter(db *sql.DB, bookID int64, idx int) (ChapterContent, error) {
+	return ChapterIn(db, "", bookID, idx)
+}
+
+func ChapterIn(db *sql.DB, root string, bookID int64, idx int) (ChapterContent, error) {
 	var c ChapterContent
 	var filePath string
 	err := db.QueryRow(
@@ -194,13 +236,21 @@ func Chapter(db *sql.DB, bookID int64, idx int) (ChapterContent, error) {
 	if err != nil {
 		return ChapterContent{}, fmt.Errorf("query chapter %d: %w", idx, err)
 	}
-	c.HTML = chapterURLs(c.HTML, filePath, bookID, idx)
+	filePath, err = resolvePath(root, filePath)
+	if err != nil {
+		return ChapterContent{}, err
+	}
+	c.HTML = chapterURLs(c.HTML, filePath, bookID, idx, root != "")
 	return c, nil
 }
 
 // Cover reads the cover image bytes from disk. It returns nil, nil when the
 // book has no cover.
 func Cover(db *sql.DB, bookID int64) ([]byte, error) {
+	return CoverIn(db, "", bookID)
+}
+
+func CoverIn(db *sql.DB, root string, bookID int64) ([]byte, error) {
 	var coverPath string
 	if err := db.QueryRow(
 		`SELECT cover_path FROM books WHERE id = ?`, bookID,
@@ -210,17 +260,33 @@ func Cover(db *sql.DB, bookID int64) ([]byte, error) {
 	if coverPath == "" {
 		return nil, nil
 	}
+	coverPath, err := resolvePath(root, coverPath)
+	if err != nil {
+		return nil, err
+	}
 	return os.ReadFile(coverPath)
 }
 
 // Delete removes bookID and its chapters, then removes the book's files from
 // disk. File removal is best-effort; a missing file is not an error.
 func Delete(db *sql.DB, id int64) error {
+	return DeleteIn(db, "", id)
+}
+
+func DeleteIn(db *sql.DB, root string, id int64) error {
 	var filePath, coverPath string
 	if err := db.QueryRow(
 		`SELECT file_path, cover_path FROM books WHERE id = ?`, id,
 	).Scan(&filePath, &coverPath); err != nil {
 		return fmt.Errorf("query book files: %w", err)
+	}
+	filePath, err := resolvePath(root, filePath)
+	if err != nil {
+		return err
+	}
+	coverPath, err = resolvePath(root, coverPath)
+	if err != nil {
+		return err
 	}
 
 	if _, err := db.Exec(`DELETE FROM books WHERE id = ?`, id); err != nil {
@@ -234,11 +300,22 @@ func Delete(db *sql.DB, id int64) error {
 // writeTempFile copies the file at src into dataDir under a unique name built
 // from pattern (which must contain a "*") and returns the new path.
 func writeTempFile(dataDir, pattern, src string) (string, error) {
-	data, err := os.ReadFile(src)
+	source, err := os.Open(src)
 	if err != nil {
-		return "", fmt.Errorf("read source: %w", err)
+		return "", fmt.Errorf("open source: %w", err)
 	}
-	return writeBytes(dataDir, pattern, data)
+	defer source.Close()
+	file, err := os.CreateTemp(dataDir, pattern)
+	if err != nil {
+		return "", err
+	}
+	_, copyErr := io.Copy(file, source)
+	closeErr := file.Close()
+	if copyErr != nil || closeErr != nil {
+		cleanupFiles(file.Name())
+		return "", errors.Join(copyErr, closeErr)
+	}
+	return file.Name(), nil
 }
 
 // writeCover writes cover bytes under a unique name in dataDir.

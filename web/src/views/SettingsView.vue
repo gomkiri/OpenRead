@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api/client'
 import AdminPage from '../components/AdminPage.vue'
+import { isAndroid } from '../platform'
 
 const fields = [
   { key: 'deepseek_api_key', label: 'DeepSeek API Key' },
@@ -33,13 +34,18 @@ async function load() {
   }
 }
 
-async function save(clear = false) {
+async function save(clear?: 'all' | 'deepseek' | 'volc') {
   if (busy.value || !loaded.value) return
-  if (clear && !window.confirm('清除全部 API 密钥？')) return
+  if (clear) {
+    const service = clear === 'deepseek' ? 'DeepSeek' : clear === 'volc' ? '火山引擎' : '全部 API'
+    if (!window.confirm(`清除${service}密钥？`)) return
+  }
   const patch: Record<string, string> = {}
   for (const { key } of fields) {
     const value = draft[key].trim()
-    if (clear || value) patch[key] = clear ? '' : value
+    if (!clear && value) patch[key] = value
+    if (clear === 'all' || (clear === 'deepseek' && key === 'deepseek_api_key') ||
+      (clear === 'volc' && key.startsWith('volc_'))) patch[key] = ''
   }
   if (!Object.keys(patch).length) return
   busy.value = true
@@ -47,8 +53,8 @@ async function save(clear = false) {
   status.value = ''
   try {
     await api.putSettings(patch)
-    for (const { key } of fields) draft[key] = ''
-    status.value = clear ? '已清除全部密钥。' : '设置已保存。'
+    for (const { key } of fields) if (key in patch) draft[key] = ''
+    status.value = clear === 'all' ? '已清除全部密钥。' : clear ? '已清除此服务的密钥。' : '设置已保存。'
     await load()
   } catch {
     error.value = '设置保存失败，请重试。'
@@ -85,7 +91,11 @@ onMounted(load)
         </div>
         <div class="admin-actions">
           <button type="submit" class="admin-button primary" :disabled="busy || !hasChanges">保存</button>
-          <button type="button" class="admin-button danger" :disabled="busy || !hasKeys" @click="save(true)">清除全部</button>
+          <template v-if="isAndroid">
+            <button type="button" class="admin-button danger" :disabled="busy || !masked.deepseek_api_key" @click="save('deepseek')">清除 DeepSeek</button>
+            <button type="button" class="admin-button danger" :disabled="busy || !(masked.volc_access_key || masked.volc_secret_key)" @click="save('volc')">清除火山引擎</button>
+          </template>
+          <button v-else type="button" class="admin-button danger" :disabled="busy || !hasKeys" @click="save('all')">清除全部</button>
         </div>
       </form>
     </section>

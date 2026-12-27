@@ -3,6 +3,10 @@ data/
 openread.db
 web/node_modules/
 web/dist/
+web/dist-android/
+/android/.gradle/
+/android/app/build/
+/android/local.properties
 /dictionary/
 /dist/
 *.epub

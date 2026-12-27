@@ -36,6 +36,10 @@ type Chapter struct {
 // chapters (raw XHTML) and, when present, the cover image bytes. A missing
 // cover is not an error; Cover stays nil.
 func Parse(epubPath string) (*Book, error) {
+	return parse(epubPath, 0)
+}
+
+func parse(epubPath string, maxChapterBytes int) (*Book, error) {
 	zr, err := zip.OpenReader(epubPath)
 	if err != nil {
 		return nil, fmt.Errorf("open epub: %w", err)
@@ -100,6 +104,12 @@ func Parse(epubPath string) (*Book, error) {
 		doc, err := readZip(files, full)
 		if err != nil {
 			return nil, fmt.Errorf("read chapter %q: %w", it.Href, err)
+		}
+		if maxChapterBytes > 0 {
+			if len(doc) >= maxChapterBytes {
+				return nil, ErrImportLimit
+			}
+			maxChapterBytes -= len(doc)
 		}
 		book.Chapters = append(book.Chapters, Chapter{
 			Title: titleFor(titles, full, doc, it.Href),

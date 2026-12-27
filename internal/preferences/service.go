@@ -73,10 +73,18 @@ func Default() Preferences {
 // Get returns userID's preferences. A user with no stored row gets the
 // defaults and a nil error.
 func Get(db *sql.DB, userID int64) (Preferences, error) {
+	return get(db, "user_id", userID)
+}
+
+func GetLocal(db *sql.DB) (Preferences, error) {
+	return get(db, "id", 1)
+}
+
+func get(db *sql.DB, key string, id int64) (Preferences, error) {
 	var p Preferences
 	err := db.QueryRow(`
         SELECT font_size, line_height, para_gap, page_width, theme, level
-        FROM preferences WHERE user_id = ?`, userID).
+        FROM preferences WHERE `+key+` = ?`, id).
 		Scan(&p.FontSize, &p.LineHeight, &p.ParaGap, &p.PageWidth, &p.Theme, &p.Level)
 	if err == sql.ErrNoRows {
 		return Default(), nil
@@ -96,13 +104,21 @@ func Get(db *sql.DB, userID int64) (Preferences, error) {
 // Set writes userID's preferences, inserting on first use. Values outside the
 // allowed sets are rejected and nothing is written.
 func Set(db *sql.DB, userID int64, p Preferences) error {
+	return set(db, "user_id", userID, p)
+}
+
+func SetLocal(db *sql.DB, p Preferences) error {
+	return set(db, "id", 1, p)
+}
+
+func set(db *sql.DB, key string, id int64, p Preferences) error {
 	if err := Validate(p); err != nil {
 		return err
 	}
 	_, err := db.Exec(`
-        INSERT INTO preferences(user_id, font_size, line_height, para_gap, page_width, theme, level)
+        INSERT INTO preferences(`+key+`, font_size, line_height, para_gap, page_width, theme, level)
         VALUES(?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET
+        ON CONFLICT(`+key+`) DO UPDATE SET
             font_size = excluded.font_size,
             line_height = excluded.line_height,
             para_gap = excluded.para_gap,
@@ -110,7 +126,7 @@ func Set(db *sql.DB, userID int64, p Preferences) error {
             theme = excluded.theme,
             level = excluded.level,
             updated_at = datetime('now')`,
-		userID, p.FontSize, p.LineHeight, p.ParaGap, p.PageWidth, p.Theme, p.Level)
+		id, p.FontSize, p.LineHeight, p.ParaGap, p.PageWidth, p.Theme, p.Level)
 	if err != nil {
 		return fmt.Errorf("set preferences: %w", err)
 	}

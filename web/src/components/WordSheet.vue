@@ -10,8 +10,9 @@ const props = defineProps<{
   error: string | null
   machineTranslation: string | null
   machineError: string | null
+  explicitOnline?: boolean
 }>()
-const emit = defineEmits<{ translate: [] }>()
+const emit = defineEmits<{ translate: []; translateWord: [] }>()
 const showDefinitions = ref(false)
 const definitionsId = useId()
 
@@ -70,6 +71,7 @@ const phonetic = computed(() => {
       </ul>
     </template>
     <div class="word-actions">
+      <button v-if="explicitOnline && error && !machineTranslation" type="button" :disabled="loading" @click="emit('translateWord')">在线翻译</button>
       <button type="button" @click="emit('translate')">翻译整句</button>
       <button
         v-if="definitions.length"
